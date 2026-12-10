@@ -1,0 +1,135 @@
+// koksha-audio.exe — захват звука компьютера БЕЗ звука указанной программы.
+// Использует Windows «process loopback» (Windows 10 версии 2004 / сборка 19041 и новее)
+// в режиме EXCLUDE_TARGET_PROCESS_TREE: всё, что играет на компьютере, кроме
+// процесса с PID из аргумента и всех его дочерних процессов (то есть самой Koksha).
+//
+// Вывод: сырой PCM в stdout — 48000 Гц, 2 канала, 16 бит, little-endian.
+// В stderr пишет "ready", когда захват начался.
+//
+// Сборка (Visual Studio Developer Command Prompt):
+//   cl /nologo /EHsc /O2 /std:c++17 /DUNICODE /D_UNICODE audiocap.cpp /Fe:koksha-audio.exe /link mmdevapi.lib ole32.lib
+
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <audioclientactivationparams.h>
+#include <wrl/implements.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+#include <io.h>
+#include <fcntl.h>
+
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::RuntimeClass;
+using Microsoft::WRL::RuntimeClassFlags;
+using Microsoft::WRL::ClassicCom;
+using Microsoft::WRL::FtmBase;
+using Microsoft::WRL::Make;
+
+// Обработчик завершения асинхронной активации аудиоинтерфейса
+class ActivationHandler : public RuntimeClass<RuntimeClassFlags<ClassicCom>, FtmBase, IActivateAudioInterfaceCompletionHandler> {
+public:
+  HANDLE done = nullptr;
+  HRESULT result = E_FAIL;
+  ComPtr<IAudioClient> client;
+
+  ActivationHandler() { done = CreateEventW(nullptr, FALSE, FALSE, nullptr); }
+  ~ActivationHandler() { if (done) CloseHandle(done); }
+
+  STDMETHOD(ActivateCompleted)(IActivateAudioInterfaceAsyncOperation* op) override {
+    HRESULT hrActivate = E_FAIL;
+    ComPtr<IUnknown> unk;
+    HRESULT hr = op->GetActivateResult(&hrActivate, &unk);
+    if (SUCCEEDED(hr)) hr = hrActivate;
+    if (SUCCEEDED(hr)) hr = unk.As(&client);
+    result = hr;
+    SetEvent(done);
+    return S_OK;
+  }
+};
+
+static int fail(const char* what, HRESULT hr, int code) {
+  fprintf(stderr, "error %s 0x%08lx\n", what, (unsigned long)hr);
+  fflush(stderr);
+  return code;
+}
+
+int wmain(int argc, wchar_t** argv) {
+  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid>\n"); return 1; }
+  const DWORD pid = (DWORD)_wtoi(argv[1]);
+  _setmode(_fileno(stdout), _O_BINARY);
+
+  HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(hr)) return fail("CoInitializeEx", hr, 2);
+
+  AUDIOCLIENT_ACTIVATION_PARAMS params = {};
+  params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+  params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+  params.ProcessLoopbackParams.TargetProcessId = pid;
+
+  PROPVARIANT pv = {};
+  pv.vt = VT_BLOB;
+  pv.blob.cbSize = sizeof(params);
+  pv.blob.pBlobData = reinterpret_cast<BYTE*>(&params);
+
+  ComPtr<ActivationHandler> handler = Make<ActivationHandler>();
+  ComPtr<IActivateAudioInterfaceAsyncOperation> op;
+  hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient), &pv, handler.Get(), &op);
+  if (FAILED(hr)) return fail("ActivateAudioInterfaceAsync", hr, 3);
+  WaitForSingleObject(handler->done, INFINITE);
+  if (FAILED(handler->result)) return fail("ActivateCompleted", handler->result, 4);
+  ComPtr<IAudioClient> client = handler->client;
+
+  WAVEFORMATEX fmt = {};
+  fmt.wFormatTag = WAVE_FORMAT_PCM;
+  fmt.nChannels = 2;
+  fmt.nSamplesPerSec = 48000;
+  fmt.wBitsPerSample = 16;
+  fmt.nBlockAlign = fmt.nChannels * fmt.wBitsPerSample / 8;
+  fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+
+  // Буфер 20 мс (в единицах по 100 нс)
+  hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    200000, 0, &fmt, nullptr);
+  if (FAILED(hr)) return fail("Initialize", hr, 5);
+
+  HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  hr = client->SetEventHandle(ready);
+  if (FAILED(hr)) return fail("SetEventHandle", hr, 6);
+
+  ComPtr<IAudioCaptureClient> capture;
+  hr = client->GetService(IID_PPV_ARGS(&capture));
+  if (FAILED(hr)) return fail("GetService", hr, 7);
+
+  hr = client->Start();
+  if (FAILED(hr)) return fail("Start", hr, 8);
+  fprintf(stderr, "ready\n");
+  fflush(stderr);
+
+  std::vector<BYTE> silence;
+  for (;;) {
+    // Когда на компьютере тишина, событий может не быть — это нормально
+    WaitForSingleObject(ready, 1000);
+    UINT32 packet = 0;
+    while (SUCCEEDED(capture->GetNextPacketSize(&packet)) && packet > 0) {
+      BYTE* data = nullptr;
+      UINT32 frames = 0;
+      DWORD flags = 0;
+      hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+      if (FAILED(hr)) break;
+      const size_t bytes = (size_t)frames * fmt.nBlockAlign;
+      const BYTE* out = data;
+      if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+        silence.assign(bytes, 0);
+        out = silence.data();
+      }
+      const size_t written = fwrite(out, 1, bytes, stdout);
+      capture->ReleaseBuffer(frames);
+      if (written != bytes) { client->Stop(); return 0; } // программа закрыла канал — выходим
+    }
+    if (fflush(stdout) != 0) { client->Stop(); return 0; }
+  }
+}

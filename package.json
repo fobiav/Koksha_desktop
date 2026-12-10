@@ -1,0 +1,55 @@
+{
+  "name": "koksha",
+  "productName": "Koksha",
+  "version": "1.0.0",
+  "description": "Koksha — мессенджер для своих",
+  "author": "Koksha",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "app.koksha.desktop",
+    "productName": "Koksha",
+    "files": [
+      "main.js",
+      "preload.js",
+      "setup.html",
+      "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "native/bin/",
+        "to": "native/",
+        "filter": [
+          "*.exe"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Koksha-Setup-${version}.${ext}",
+      "shortcutName": "Koksha"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

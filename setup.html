@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Koksha</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: "Segoe UI", system-ui, sans-serif; color: #e9edf1; background: #0e1621; }
+    body { display: grid; place-items: center; padding: 20px;
+      background: radial-gradient(circle at 20% 20%, #2b5278 0, transparent 45%), radial-gradient(circle at 80% 90%, #6b2b63 0, transparent 45%), #0e1621; }
+    .card { width: 100%; max-width: 420px; background: #17212b; border-radius: 16px; padding: 30px 28px; box-shadow: 0 10px 40px #0008; text-align: center; }
+    .logo { width: 72px; height: 72px; border-radius: 22px; margin: 0 auto 14px; background: linear-gradient(135deg, #5865f2, #eb459e); display: grid; place-items: center; font: 700 34px system-ui; color: #fff; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    p { margin: 0 0 20px; color: #708499; font-size: 14px; line-height: 1.45; }
+    input { width: 100%; padding: 12px 14px; border-radius: 10px; border: 0; background: #242f3d; color: #fff; font-size: 15px; outline: none; }
+    input:focus { box-shadow: 0 0 0 2px #5288c1; }
+    button { width: 100%; margin-top: 12px; padding: 12px; border: 0; border-radius: 10px; background: #5288c1; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #4475aa; }
+    button:disabled { opacity: .6; cursor: default; }
+    button.ghost { background: #242f3d; }
+    .err { color: #ff7b7f; font-size: 14px; min-height: 20px; margin-top: 10px; }
+    .ver { margin-top: 16px; color: #5d6e80; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card" id="card"></div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    const card = document.getElementById('card');
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    function setupScreen() {
+      card.innerHTML = `
+        <div class="logo">K</div>
+        <h1>Koksha</h1>
+        <p>Введи адрес своего сервера — тот же, что открываешь в браузере.</p>
+        <input id="url" placeholder="chat.example.com" autofocus spellcheck="false">
+        <button id="go">Подключиться</button>
+        <div class="err" id="err"></div>
+        <div class="ver" id="ver"></div>`;
+      const url = document.getElementById('url');
+      const go = document.getElementById('go');
+      const err = document.getElementById('err');
+      if (q.get('url')) url.value = q.get('url');
+      const save = async () => {
+        err.textContent = '';
+        go.disabled = true; go.textContent = 'Проверяю…';
+        const r = await window.kokshaSetup.save(url.value);
+        if (!r || !r.ok) { err.textContent = (r && r.error) || 'Не получилось'; go.disabled = false; go.textContent = 'Подключиться'; }
+      };
+      go.onclick = save;
+      url.onkeydown = (e) => { if (e.key === 'Enter') save(); };
+      window.kokshaSetup.info().then((i) => { document.getElementById('ver').textContent = 'Версия ' + i.version; });
+    }
+    function offlineScreen() {
+      card.innerHTML = `
+        <div class="logo">K</div>
+        <h1>Нет связи с сервером</h1>
+        <p>${esc(q.get('url') || '')}<br>${esc(q.get('error') || '')}</p>
+        <button id="retry">Повторить</button>
+        <button class="ghost" id="change">Сменить сервер</button>`;
+      document.getElementById('retry').onclick = () => window.kokshaSetup.retry();
+      document.getElementById('change').onclick = setupScreen;
+    }
+    if (q.get('error')) offlineScreen(); else setupScreen();
+    // Сам пробуем переподключиться, когда интернет вернётся
+    if (q.get('error')) window.addEventListener('online', () => window.kokshaSetup.retry());
+  </script>
+</body>
+</html>
