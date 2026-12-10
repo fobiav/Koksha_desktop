@@ -1,0 +1,39 @@
+# Сборка установщика Koksha для Windows и публикация релиза.
+# Запуск: вкладка Actions → «Сборка Koksha» → Run workflow
+# (или отправить тег вида v1.0.1). Версия берётся из package.json.
+name: Сборка Koksha
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Компилятор C++
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Сборка модуля захвата звука
+        shell: cmd
+        run: |
+          if not exist native\bin mkdir native\bin
+          cl /nologo /EHsc /O2 /std:c++17 /DUNICODE /D_UNICODE native\audiocap.cpp /Fe:native\bin\koksha-audio.exe /Fo:native\bin\ /link mmdevapi.lib ole32.lib
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Зависимости
+        run: npm install
+
+      - name: Сборка установщика и релиз
+        run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
