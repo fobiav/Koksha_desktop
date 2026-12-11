@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Управление — Koksha</title>
+<style>
+  html, body { margin: 0; background: transparent; font: 13px "Segoe UI", system-ui, sans-serif; color: #fff; overflow: hidden; user-select: none; }
+  .bar { display: flex; align-items: center; gap: 8px; margin: 4px; padding: 6px 8px 6px 12px; border-radius: 12px; background: #1e2633f2; box-shadow: 0 4px 16px #0008; -webkit-app-region: drag; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #f23f43; animation: p 1.2s infinite; flex-shrink: 0; }
+  @keyframes p { 50% { opacity: .35; } }
+  .who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  label { display: flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 8px; background: #ffffff14; cursor: pointer; -webkit-app-region: no-drag; white-space: nowrap; }
+  label:hover { background: #ffffff24; }
+  input { margin: 0; accent-color: #5288c1; }
+  button { -webkit-app-region: no-drag; border: 0; border-radius: 8px; padding: 5px 12px; background: #f23f43; color: #fff; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  button:hover { background: #d83437; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <i class="dot"></i>
+  <span class="who" id="who">Управление</span>
+  <label title="Разрешить управлять мышью"><input type="checkbox" id="mouse"> мышь</label>
+  <label title="Разрешить печатать и нажимать клавиши"><input type="checkbox" id="kb"> клавиатура</label>
+  <button id="stop">Остановить</button>
+</div>
+<script>
+  const api = window.kokshaCtl;
+  const mouse = document.getElementById('mouse'), kb = document.getElementById('kb');
+  api.onState((st) => {
+    document.getElementById('who').textContent = `${st.name} управляет твоим экраном`;
+    mouse.checked = !!st.mouse; kb.checked = !!st.kb;
+  });
+  const send = () => api.set({ mouse: mouse.checked, kb: kb.checked });
+  mouse.addEventListener('change', send);
+  kb.addEventListener('change', send);
+  document.getElementById('stop').addEventListener('click', () => api.stop());
+</script>
+</body>
+</html>

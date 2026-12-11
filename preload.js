@@ -18,6 +18,13 @@ if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
     openLogs: () => ipcRenderer.invoke('open-logs'),
     info: () => ipcRenderer.invoke('app-info'),
   });
+} else if (location.protocol === 'file:' && location.pathname.endsWith('ctlbar.html')) {
+  // Панель удалённого управления поверх экрана
+  contextBridge.exposeInMainWorld('kokshaCtl', {
+    onState: (fn) => ipcRenderer.on('ctl-state', (e, st) => fn(st)),
+    set: (st) => ipcRenderer.send('ctl-set', st),
+    stop: () => ipcRenderer.send('ctl-stop'),
+  });
 } else if (location.protocol === 'file:') {
   // Экран «нет связи» / смена сервера
   contextBridge.exposeInMainWorld('kokshaSetup', {
@@ -74,6 +81,17 @@ if (ours && location.pathname === '/overlay.html') {
     titlebar,
     focusMain: () => ipcRenderer.send('focus-main'),
     setOnTop: (on) => ipcRenderer.send('win-on-top', !!on),
+    // Защита от скриншотов (секретные чаты)
+    setProtect: (on) => ipcRenderer.send('win-protect', !!on),
+    // Удалённое управление: показывающий разрешил — программа нажимает за зрителя
+    ctlStart: (st) => ipcRenderer.send('ctl-start', st),
+    ctlInput: (ev) => ipcRenderer.send('ctl-input', ev),
+    ctlStop: () => ipcRenderer.send('ctl-stop'),
+    onCtl: (fn) => ipcRenderer.on('ctl-changed', (e, st) => fn(st)),
+    // Запись демонстрации — по кускам прямо в файл в KokshaDownloads\\Записи
+    recOpen: (name) => ipcRenderer.invoke('rec-open', String(name)),
+    recChunk: (id, buf) => ipcRenderer.send('rec-chunk', id, buf),
+    recClose: (id) => ipcRenderer.invoke('rec-close', id),
     popoutOnTop: (name, on) => ipcRenderer.send('popout-on-top', String(name), !!on),
     // Системное уведомление Windows
     notify: (n) => ipcRenderer.send('notify', n),

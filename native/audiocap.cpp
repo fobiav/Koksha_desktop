@@ -8,6 +8,13 @@
 //
 // Третий режим: koksha-audio.exe --micvol — пока работает, держит громкость всех микрофонов
 // в Windows такой, какой она была при запуске (во время звонка её никто не сдвинет).
+// Четвёртый режим: koksha-audio.exe --input — удалённое управление. Читает команды построчно из stdin:
+//   screen L T W H      — цель: экран (физические пиксели)
+//   window HWND         — цель: окно (берём его рамку)
+//   m FX FY             — курсор в точку (доли 0..1 от цели)
+//   b N down|up         — кнопка мыши (0 левая, 1 правая, 2 средняя)
+//   w DY                — колесо (в единицах WHEEL_DELTA*DY/100)
+//   k SCAN EXT down|up  — клавиша по скан-коду (EXT=1 — расширенная)
 // Второй режим: koksha-audio.exe --rect <HWND> — печатает положение окна
 // («x y ширина высота видимо», в физических пикселях) при каждом изменении.
 // Нужен программе, чтобы рисунки лежали точно поверх показываемого окна.
@@ -91,6 +98,76 @@ static int rectMode(HWND hwnd) {
   }
   printf("gone\n");
   fflush(stdout);
+  return 0;
+}
+
+// ---------- Удалённое управление: мышь и клавиатура ----------
+static int inputMode() {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  char line[256];
+  long tl = 0, tt = 0, tw = 0, th = 0;
+  HWND target = nullptr;
+  fprintf(stderr, "ready\n"); fflush(stderr);
+  while (fgets(line, sizeof(line), stdin)) {
+    char cmd[16] = {};
+    if (sscanf(line, "%15s", cmd) != 1) continue;
+    if (!strcmp(cmd, "screen")) { sscanf(line + 6, "%ld %ld %ld %ld", &tl, &tt, &tw, &th); target = nullptr; continue; }
+    if (!strcmp(cmd, "window")) { long long hw = 0; sscanf(line + 6, "%lld", &hw); target = reinterpret_cast<HWND>(static_cast<INT_PTR>(hw)); continue; }
+    if (!strcmp(cmd, "m")) {
+      double fx = 0, fy = 0;
+      if (sscanf(line + 1, "%lf %lf", &fx, &fy) != 2) continue;
+      if (fx < 0) fx = 0; if (fx > 1) fx = 1; if (fy < 0) fy = 0; if (fy > 1) fy = 1;
+      long L = tl, T = tt, W = tw, H = th;
+      if (target) {
+        if (!IsWindow(target)) continue;
+        RECT r = {};
+        if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(target, &r);
+        L = r.left; T = r.top; W = r.right - r.left; H = r.bottom - r.top;
+      }
+      if (W <= 0 || H <= 0) continue;
+      const long px = L + (long)(fx * (W - 1)), py = T + (long)(fy * (H - 1));
+      const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+      INPUT in = {};
+      in.type = INPUT_MOUSE;
+      in.mi.dx = (LONG)(((double)(px - vx) * 65535.0) / (vw > 1 ? vw - 1 : 1));
+      in.mi.dy = (LONG)(((double)(py - vy) * 65535.0) / (vh > 1 ? vh - 1 : 1));
+      in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+      SendInput(1, &in, sizeof(INPUT));
+      continue;
+    }
+    if (!strcmp(cmd, "b")) {
+      int btn = 0; char dir[8] = {};
+      if (sscanf(line + 1, "%d %7s", &btn, dir) != 2) continue;
+      const bool down = !strcmp(dir, "down");
+      INPUT in = {};
+      in.type = INPUT_MOUSE;
+      in.mi.dwFlags = btn == 1 ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
+        : btn == 2 ? (down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP) : (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
+      SendInput(1, &in, sizeof(INPUT));
+      continue;
+    }
+    if (!strcmp(cmd, "w")) {
+      int dy = 0;
+      if (sscanf(line + 1, "%d", &dy) != 1) continue;
+      INPUT in = {};
+      in.type = INPUT_MOUSE;
+      in.mi.dwFlags = MOUSEEVENTF_WHEEL;
+      in.mi.mouseData = (DWORD)(-(dy * WHEEL_DELTA) / 100);
+      SendInput(1, &in, sizeof(INPUT));
+      continue;
+    }
+    if (!strcmp(cmd, "k")) {
+      int scan = 0, ext = 0; char dir[8] = {};
+      if (sscanf(line + 1, "%d %d %7s", &scan, &ext, dir) != 3 || scan <= 0 || scan > 0xFF) continue;
+      INPUT in = {};
+      in.type = INPUT_KEYBOARD;
+      in.ki.wScan = (WORD)scan;
+      in.ki.dwFlags = KEYEVENTF_SCANCODE | (ext ? KEYEVENTF_EXTENDEDKEY : 0) | (!strcmp(dir, "up") ? KEYEVENTF_KEYUP : 0);
+      SendInput(1, &in, sizeof(INPUT));
+      continue;
+    }
+  }
   return 0;
 }
 
@@ -205,7 +282,8 @@ int wmain(int argc, wchar_t** argv) {
     return rectMode(reinterpret_cast<HWND>(static_cast<INT_PTR>(_wtoi64(argv[2]))));
   }
   if (argc >= 2 && wcscmp(argv[1], L"--micvol") == 0) return micVolMode();
-  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid> | --rect <hwnd> | --micvol\n"); return 1; }
+  if (argc >= 2 && wcscmp(argv[1], L"--input") == 0) return inputMode();
+  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid> | --rect <hwnd> | --micvol | --input\n"); return 1; }
   const DWORD pid = (DWORD)_wtoi(argv[1]);
   _setmode(_fileno(stdout), _O_BINARY);
 

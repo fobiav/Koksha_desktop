@@ -233,6 +233,92 @@ function main() {
     ipcMain.handle('open-downloads', () => { try { fs.mkdirSync(dlDir, { recursive: true }); } catch { /* есть */ } return shell.openPath(dlDir); });
   }
 
+  // ---------- Записи демонстрации: KokshaDownloads\Записи, пишем кусками ----------
+  const recDir = path.join(dlDir, 'Записи');
+  const recFiles = new Map();
+  let recSeq = 0;
+  ipcMain.handle('rec-open', (e, name) => {
+    try { fs.mkdirSync(recDir, { recursive: true }); } catch { /* есть */ }
+    const safe = String(name || 'запись.webm').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120);
+    const file = path.join(recDir, safe);
+    const id = ++recSeq;
+    recFiles.set(id, { file, fd: fs.openSync(file, 'w') });
+    log('Запись: начата', file);
+    return id;
+  });
+  ipcMain.on('rec-chunk', (e, id, buf) => {
+    const r = recFiles.get(id);
+    if (r && buf) { try { fs.writeSync(r.fd, Buffer.from(buf)); } catch (x) { log('Запись: ошибка', x.message); } }
+  });
+  ipcMain.handle('rec-close', (e, id) => {
+    const r = recFiles.get(id);
+    if (!r) return null;
+    recFiles.delete(id);
+    try { fs.closeSync(r.fd); } catch { /* уже */ }
+    log('Запись: сохранена', r.file);
+    shell.showItemInFolder(r.file);
+    return r.file;
+  });
+
+  // ---------- Удалённое управление: зритель двигает мышь и печатает на экране показывающего ----------
+  let ctl = null;   // { proc, bar, name, mouse, kb, owner }
+  function ctlSend() {
+    if (!ctl) return;
+    const st = { name: ctl.name, mouse: ctl.mouse, kb: ctl.kb };
+    if (ctl.bar && !ctl.bar.isDestroyed()) ctl.bar.webContents.send('ctl-state', st);
+    if (ctl.owner && !ctl.owner.isDestroyed()) ctl.owner.send('ctl-changed', { ...st, active: true });
+  }
+  function ctlStop() {
+    if (!ctl) return;
+    const c = ctl; ctl = null;
+    try { c.proc.kill(); } catch { /* уже */ }
+    if (c.bar && !c.bar.isDestroyed()) c.bar.close();
+    if (c.owner && !c.owner.isDestroyed()) c.owner.send('ctl-changed', { active: false });
+    log('Управление: остановлено');
+  }
+  ipcMain.on('ctl-start', (e, st) => {
+    if (process.platform !== 'win32' || !shareSource) return;
+    ctlStop();
+    const exe = helperPath();
+    if (!fs.existsSync(exe)) { log('Управление: нет koksha-audio.exe'); return; }
+    const proc = spawn(exe, ['--input'], { windowsHide: true });
+    const [kind, num] = shareSource.id.split(':');
+    let disp = screen.getPrimaryDisplay();
+    if (kind === 'screen') {
+      const displays = screen.getAllDisplays();
+      disp = displays.find((x) => String(x.id) === String(shareSource.display)) || displays.find((x) => String(x.id) === num) || disp;
+      const r = screen.dipToScreenRect(null, disp.bounds);
+      proc.stdin.write(`screen ${r.x} ${r.y} ${r.width} ${r.height}\n`);
+    } else proc.stdin.write(`window ${num}\n`);
+    // Панель сверху экрана: кто управляет, что разрешено, «Остановить». В демонстрацию не попадает
+    const W = 520;
+    const bar = new BrowserWindow({
+      width: W, height: 52, x: Math.round(disp.workArea.x + (disp.workArea.width - W) / 2), y: disp.workArea.y + 6,
+      frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, focusable: true, show: false,
+      backgroundColor: '#00000000', hasShadow: false, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
+    });
+    bar.setAlwaysOnTop(true, 'screen-saver');
+    bar.setContentProtection(true);
+    bar.loadFile(path.join(__dirname, 'ctlbar.html'));
+    bar.once('ready-to-show', () => { bar.showInactive(); ctlSend(); });
+    bar.on('closed', () => { if (ctl && ctl.bar === bar) ctlStop(); });
+    ctl = { proc, bar, name: String(st && st.name || 'Собеседник').slice(0, 40), mouse: !!(st && st.mouse), kb: !!(st && st.kb), owner: e.sender };
+    proc.on('exit', () => { if (ctl && ctl.proc === proc) ctlStop(); });
+    log('Управление: начато,', ctl.name, 'мышь', ctl.mouse, 'клавиатура', ctl.kb, 'цель', shareSource.id);
+  });
+  ipcMain.on('ctl-set', (e, st) => { if (!ctl) return; ctl.mouse = !!st.mouse; ctl.kb = !!st.kb; ctlSend(); });
+  ipcMain.on('ctl-stop', ctlStop);
+  ipcMain.on('ctl-input', (e, ev) => {
+    if (!ctl || !ev || typeof ev !== 'object') return;
+    const w = (line) => { try { ctl.proc.stdin.write(line + '\n'); } catch { /* закрыт */ } };
+    const num = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+    if (ctl.mouse && ev.t === 'm') w(`m ${num(ev.x, 0, 1).toFixed(5)} ${num(ev.y, 0, 1).toFixed(5)}`);
+    else if (ctl.mouse && ev.t === 'b') w(`b ${num(ev.b, 0, 2) | 0} ${ev.down ? 'down' : 'up'}`);
+    else if (ctl.mouse && ev.t === 'w') w(`w ${num(ev.dy, -2000, 2000) | 0}`);
+    else if (ctl.kb && ev.t === 'k') { const sc = num(ev.sc, 1, 255) | 0; w(`k ${sc} ${ev.ext ? 1 : 0} ${ev.down ? 'down' : 'up'}`); }
+  });
+  app.on('will-quit', ctlStop);
+
   // ---------- Разрешения: микрофон, камера, экран, уведомления ----------
   let shareSource = null;   // что сейчас показываем: { id, display }
   let sourceCache = new Map();
@@ -542,6 +628,7 @@ function main() {
   ipcMain.on('focus-main', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   // Поверх всех окон: своё окно (отдельный чат) или вынесенная трансляция
   ipcMain.on('win-on-top', (e, on) => { const bw = BrowserWindow.fromWebContents(e.sender); if (bw) bw.setAlwaysOnTop(!!on, 'floating'); });
+  ipcMain.on('win-protect', (e, on) => { const bw = BrowserWindow.fromWebContents(e.sender); if (bw) bw.setContentProtection(!!on); });
   ipcMain.on('popout-on-top', (e, name, on) => { const bw = popoutWins.get(String(name)); if (bw && !bw.isDestroyed()) bw.setAlwaysOnTop(!!on, 'floating'); });
 
   // Системные уведомления Windows (поверх всех окон). Нажатие — открыть Koksha на нужном чате.
