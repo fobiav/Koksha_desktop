@@ -5,7 +5,7 @@
 
 const {
   app, BrowserWindow, Tray, Menu, shell, session, desktopCapturer,
-  ipcMain, MessageChannelMain, nativeImage, dialog, screen, globalShortcut,
+  ipcMain, MessageChannelMain, nativeImage, dialog, screen, globalShortcut, Notification,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -443,6 +443,48 @@ function main() {
     if (w === win) win.setBackgroundColor(t.color);
   });
   ipcMain.on('focus-main', () => { if (win) { win.show(); win.focus(); } });
+
+  // Системные уведомления Windows (поверх всех окон). Нажатие — открыть Koksha на нужном чате.
+  // Картинку-аватар скачиваем, если она пришла ссылкой на наш сервер.
+  const notifyIcons = new Map();
+  async function iconFor(url) {
+    if (!url) return nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+    if (notifyIcons.has(url)) return notifyIcons.get(url);
+    let img = null;
+    try {
+      const full = new URL(url, settings.url).href;
+      if (!fromServer(full)) throw new Error('чужой адрес');
+      const r = await fetch(full, { signal: AbortSignal.timeout(4000) });
+      img = nativeImage.createFromBuffer(Buffer.from(await r.arrayBuffer()));
+      if (img.isEmpty()) img = null;
+    } catch { img = null; }
+    img = img || nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+    if (notifyIcons.size > 100) notifyIcons.clear();
+    notifyIcons.set(url, img);
+    return img;
+  }
+  const shownNotes = new Set();   // чтобы уведомление не собрал сборщик мусора раньше времени
+  ipcMain.on('notify', async (e, n) => {
+    if (!Notification.isSupported() || !n) return;
+    try {
+      const note = new Notification({
+        title: String(n.title || 'Koksha').slice(0, 120),
+        body: String(n.body || '').slice(0, 300),
+        icon: await iconFor(n.icon),
+        silent: true,                 // звук играет сам сайт
+        urgency: n.call ? 'critical' : 'normal',
+      });
+      shownNotes.add(note);
+      const drop = () => shownNotes.delete(note);
+      note.on('click', () => {
+        drop();
+        if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('notify-click', n.channel || null); }
+      });
+      note.on('close', drop);
+      note.show();
+      setTimeout(drop, 60000);
+    } catch (err) { log('Уведомление не показалось:', err.message); }
+  });
   ipcMain.handle('change-server', () => {
     settings.url = '';
     saveSettings();

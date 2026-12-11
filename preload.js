@@ -52,6 +52,8 @@ if (ours && location.pathname === '/overlay.html') {
   ipcRenderer.on('update-status', (e, st) => updateListeners.forEach((fn) => { try { fn(st); } catch { /* пропуск */ } }));
   const overlayListeners = new Set();
   const overlayModeListeners = new Set();
+  const notifyClickListeners = new Set();
+  ipcRenderer.on('notify-click', (e, ch) => notifyClickListeners.forEach((fn) => { try { fn(ch); } catch { /* пропуск */ } }));
   ipcRenderer.on('overlay-draw', (e, msg) => overlayListeners.forEach((fn) => { try { fn(msg); } catch { /* пропуск */ } }));
   ipcRenderer.on('overlay-interactive', (e, on) => overlayModeListeners.forEach((fn) => { try { fn(on); } catch { /* пропуск */ } }));
 
@@ -71,6 +73,9 @@ if (ours && location.pathname === '/overlay.html') {
     setBusy: (on) => ipcRenderer.send('set-busy', !!on),
     titlebar,
     focusMain: () => ipcRenderer.send('focus-main'),
+    // Системное уведомление Windows
+    notify: (n) => ipcRenderer.send('notify', n),
+    onNotifyClick: (fn) => { notifyClickListeners.add(fn); },
     changeServer: () => ipcRenderer.invoke('change-server'),
     audioStats: () => ipcRenderer.invoke('audio-stats'),
     openDiag: () => ipcRenderer.invoke('open-diag'),
