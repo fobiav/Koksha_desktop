@@ -106,6 +106,34 @@ static std::string utf8(const wchar_t* w) {
 // PKEY_Device_FriendlyName (своя копия, чтобы не тянуть initguid)
 static const PROPERTYKEY kFriendlyName = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
 
+// Громкость двигает сам человек? Да, если сейчас открыто окно настроек звука
+// (или программа гарнитуры) и он только что трогал мышь/клавиатуру.
+static bool userIsAdjusting() {
+  LASTINPUTINFO li = { sizeof(li) };
+  if (!GetLastInputInfo(&li) || GetTickCount() - li.dwTime > 2000) return false;
+  HWND fg = GetForegroundWindow();
+  if (!fg) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(fg, &pid);
+  HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!p) return false;
+  wchar_t path[MAX_PATH] = {};
+  DWORD n = MAX_PATH;
+  const BOOL ok = QueryFullProcessImageNameW(p, 0, path, &n);
+  CloseHandle(p);
+  if (!ok) return false;
+  const wchar_t* exe = wcsrchr(path, L'\\');
+  exe = exe ? exe + 1 : path;
+  static const wchar_t* allowed[] = {
+    L"SystemSettings.exe", L"ApplicationFrameHost.exe", L"rundll32.exe", L"SndVol.exe", L"explorer.exe",
+    L"ShellExperienceHost.exe", L"ShellHost.exe", L"ControlCenter.exe", L"EarTrumpet.exe",
+    L"lghub.exe", L"SteelSeriesGG.exe", L"RtkUWP.exe", L"RtkAudUService64.exe", L"NVIDIA Broadcast.exe",
+    L"voicemeeter.exe", L"voicemeeterpro.exe", L"voicemeeter8.exe", L"voicemeeter8x64.exe", L"Razer Synapse 3.exe",
+  };
+  for (const wchar_t* a : allowed) if (_wcsicmp(exe, a) == 0) return true;
+  return false;
+}
+
 struct MicVol {
   Microsoft::WRL::ComPtr<IAudioEndpointVolume> vol;
   std::string name;
@@ -158,6 +186,11 @@ static int micVolMode() {
       float now = 0;
       if (FAILED(m.vol->GetMasterVolumeLevelScalar(&now))) continue;
       if (now < m.level - 0.005f || now > m.level + 0.005f) {
+        if (userIsAdjusting()) {               // человек сам двигает ползунок — запоминаем новое значение
+          m.level = now;
+          printf("user %d %s\n", (int)(now * 100 + 0.5f), m.name.c_str()); fflush(stdout);
+          continue;
+        }
         m.vol->SetMasterVolumeLevelScalar(m.level, nullptr);
         printf("restore %d %d %s\n", (int)(now * 100 + 0.5f), (int)(m.level * 100 + 0.5f), m.name.c_str()); fflush(stdout);
       }

@@ -435,7 +435,9 @@ function main() {
         if (line.startsWith('restore')) {
           restored++;
           if (restored <= 5 || restored % 50 === 0) log('Микрофон: кто-то поменял громкость в Windows, вернули обратно:', line.slice(8), restored > 5 ? `(всего ${restored} раз)` : '');
-        } else log('Микрофон: держим громкость', line.slice(5) + '%');
+        } else if (line.startsWith('user')) {
+          log('Микрофон: громкость в Windows поменяли вручную, теперь держим', line.slice(5).replace(' ', '% '));
+        } else log('Микрофон: держим громкость', line.slice(5).replace(' ', '% '));
       }
     });
     micVolProc.on('exit', () => { micVolProc = null; });
