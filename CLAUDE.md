@@ -1,0 +1,30 @@
+# Koksha — сводка проекта для Claude
+
+Мессенджер для друзей: личные и групповые чаты в стиле Telegram, серверы с каналами и голосом в стиле Discord. Автор — пользователь GitHub `fobiav`. Общение на русском.
+
+## Правила работы
+- Экономим лимиты: браузерные тесты, скриншоты и прочие тяжёлые проверки — **только по просьбе**. По умолчанию достаточно `node --check`.
+- Файлы в `.github/` меняем только после явного разрешения.
+- Новая версия программы: поднять `version` в package.json → commit → `git tag vX.Y.Z` → push тега → `gh workflow run build.yml --ref main`. Без тега релиз падает с ошибкой «Published releases must have a valid tag».
+- Логи сборки: `gh run view <id> --log-failed`. GraphQL недоступен, только `gh api repos/...`.
+
+## Две части проекта
+**1. Сервер и сайт** (отдельный приватный репозиторий, название уточнить; Claude к нему пока не подключён). На сервере лежит в папке `~/svoi`, обновляется командой `bash update.sh` (git pull + docker compose up -d --build).
+- `server/index.js` — Node 22 без внешних зависимостей: свой WebSocket, база `node:sqlite`, токены LiveKit, Telegram-бот (`server/telegram.js`: привязка, восстановление пароля, импорт стикеров).
+- `server/db.js` — схема и миграции: users, sessions, servers, server_members, channels (kind: text | voice | dm | group), dm_members (участники ЛС и групп), messages, reactions, read_state (своё «прочитано»), receipts (публичные отметки прочтения, инкогнито их не пишет), sticker_packs, stickers, tg_codes, kv.
+- `public/` — PWA без сборки: `app.js` (интерфейс), `voice.js` (LiveKit, демонстрация экрана, статистика), `draw.js` (рисование поверх демонстрации), `desktop.js` (мост к программе), `style.css` (темы через `html[data-mode=chats|servers][data-theme=dark|night|light]`), `sw.js` (при изменениях поднимать CACHE).
+- Docker: app + livekit + caddy, настройки в `.env` (APP_NAME=Koksha, INVITE_CODE, LK_*, TELEGRAM_BOT_TOKEN, DESKTOP_URL). Сервер слабый: 1 ядро, 1 ГБ ОЗУ.
+
+**2. Программа для Windows** (этот репозиторий, Electron).
+- `main.js` — окно грузит сайт с сервера, трей, автозапуск, автообновление (electron-updater, GitHub Releases), журнал `koksha.log` в папке userData, окно «Проверка звука» (`diag.html`).
+- `preload.js` — мост `window.kokshaDesktop`, открыт только для адреса сервера.
+- `native/audiocap.cpp` → `koksha-audio.exe`: захват звука системы БЕЗ процессов Koksha (WASAPI process loopback, режим EXCLUDE_TARGET_PROCESS_TREE). Выдаёт PCM 48 кГц, стерео, 16 бит в stdout, в stderr пишет «ready». Данные идут через MessagePort в AudioWorklet (`public/desktop.js`).
+- Отключена подстройка громкости микрофона движком Chromium (`disable-features=WebRtcAllowInputVolumeAdjustment,...`).
+
+## Состояние (11.12.2026)
+- Сайт работает: чаты, группы, серверы, голос, демонстрация с кодеками и рисованием, стикеры, YouTube, темы, Telegram-бот.
+- Программа 1.0.1 опубликована. Нужно проверить, что 1.0.0 обновилась до неё сама.
+- **Открыто:** в программе демонстрация не передаёт звук. Ждём скриншот окна «Проверка звука демонстрации» или `koksha.log`.
+- В браузере звук звонка из демонстрации не вырезается: restrictOwnAudio не срабатывает в Helium и Chrome на Windows. Для этого и сделана программа.
+- На сервер ещё не выложена небольшая правка `public/desktop.js` (журналирование, без проверки e.source).
+- Потом: восстановление через email, версия для Android (apk).
