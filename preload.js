@@ -7,10 +7,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 // process.argv в preload может не содержать наших аргументов.
 let origin = '';
 try { origin = ipcRenderer.sendSync('koksha-origin') || ''; } catch { /* пусто */ }
-if (!origin) {
-  const arg = (process.argv || []).find((a) => a.startsWith('--koksha-origin='));
-  origin = arg ? arg.slice('--koksha-origin='.length) : '';
-}
+
+const titlebar = (t) => ipcRenderer.send('titlebar', t);
 
 if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
   contextBridge.exposeInMainWorld('kokshaDiag', {
@@ -21,20 +19,41 @@ if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
     info: () => ipcRenderer.invoke('app-info'),
   });
 } else if (location.protocol === 'file:') {
-  // Экран первого запуска / нет связи
+  // Экран «нет связи» / смена сервера
   contextBridge.exposeInMainWorld('kokshaSetup', {
     save: (url) => ipcRenderer.invoke('setup-save', url),
     retry: () => ipcRenderer.invoke('setup-retry'),
     info: () => ipcRenderer.invoke('app-info'),
+    defaultUrl: () => ipcRenderer.invoke('setup-default'),
+    titlebar,
   });
 } else if (location.protocol.startsWith('http')) {
-  ipcRenderer.send('log', `Мост: страница ${location.origin}, сервер ${origin || '(нет)'} → ${origin && location.origin === origin ? 'подключён' : 'НЕ подключён'}`);
+  ipcRenderer.send('log', `Мост: страница ${location.origin}${location.pathname}, сервер ${origin || '(нет)'} → ${origin && location.origin === origin ? 'подключён' : 'НЕ подключён'}`);
 }
-if (location.protocol.startsWith('http') && origin && location.origin === origin) {
+
+const ours = location.protocol.startsWith('http') && origin && location.origin === origin;
+
+if (ours && location.pathname === '/overlay.html') {
+  // Прозрачное окно с рисунками поверх своего экрана
+  const dataListeners = new Set();
+  const modeListeners = new Set();
+  ipcRenderer.on('overlay-data', (e, msg) => dataListeners.forEach((fn) => { try { fn(msg); } catch { /* пропуск */ } }));
+  ipcRenderer.on('overlay-interactive', (e, on) => modeListeners.forEach((fn) => { try { fn(on); } catch { /* пропуск */ } }));
+  contextBridge.exposeInMainWorld('kokshaOverlay', {
+    onData: (fn) => { dataListeners.add(fn); },
+    onInteractive: (fn) => { modeListeners.add(fn); },
+    draw: (msg) => ipcRenderer.send('overlay-draw', msg),
+    setInteractive: (on) => ipcRenderer.invoke('overlay-interactive', on),
+  });
+} else if (ours) {
   // Порт со звуком компьютера передаём в страницу
   ipcRenderer.on('audio-port', (e) => window.postMessage('koksha-audio-port', location.origin, e.ports));
   const updateListeners = new Set();
   ipcRenderer.on('update-status', (e, st) => updateListeners.forEach((fn) => { try { fn(st); } catch { /* пропуск */ } }));
+  const overlayListeners = new Set();
+  const overlayModeListeners = new Set();
+  ipcRenderer.on('overlay-draw', (e, msg) => overlayListeners.forEach((fn) => { try { fn(msg); } catch { /* пропуск */ } }));
+  ipcRenderer.on('overlay-interactive', (e, on) => overlayModeListeners.forEach((fn) => { try { fn(on); } catch { /* пропуск */ } }));
 
   contextBridge.exposeInMainWorld('kokshaDesktop', {
     getSources: () => ipcRenderer.invoke('get-sources'),
@@ -49,10 +68,20 @@ if (location.protocol.startsWith('http') && origin && location.origin === origin
     getSettings: () => ipcRenderer.invoke('settings-get'),
     setSettings: (s) => ipcRenderer.invoke('settings-set', s),
     setUnread: (n) => ipcRenderer.send('set-unread', n),
+    setBusy: (on) => ipcRenderer.send('set-busy', !!on),
+    titlebar,
+    focusMain: () => ipcRenderer.send('focus-main'),
     changeServer: () => ipcRenderer.invoke('change-server'),
     audioStats: () => ipcRenderer.invoke('audio-stats'),
     openDiag: () => ipcRenderer.invoke('open-diag'),
     openLogs: () => ipcRenderer.invoke('open-logs'),
     log: (msg) => ipcRenderer.send('log', msg),
+    // Рисунки поверх своего экрана
+    overlayStart: () => ipcRenderer.invoke('overlay-start'),
+    overlayStop: () => ipcRenderer.invoke('overlay-stop'),
+    overlayInteractive: (on) => ipcRenderer.invoke('overlay-interactive', on),
+    overlaySend: (msg) => ipcRenderer.send('overlay-data', msg),
+    onOverlayDraw: (fn) => { overlayListeners.add(fn); },
+    onOverlayMode: (fn) => { overlayModeListeners.add(fn); },
   });
 }

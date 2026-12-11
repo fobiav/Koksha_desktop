@@ -21,9 +21,12 @@
     button.ghost { background: #242f3d; }
     .err { color: #ff7b7f; font-size: 14px; min-height: 20px; margin-top: 10px; }
     .ver { margin-top: 16px; color: #5d6e80; font-size: 12px; }
+    /* Окно без рамки: эта полоса — заголовок, за неё можно таскать окно */
+    .titlebar { position: fixed; top: 0; left: 0; right: 0; height: 36px; -webkit-app-region: drag; display: flex; align-items: center; padding-left: 14px; font-size: 13px; font-weight: 600; color: #8b9aab; }
   </style>
 </head>
 <body>
+  <div class="titlebar">Koksha</div>
   <div class="card" id="card"></div>
   <script>
     const q = new URLSearchParams(location.search);
@@ -33,8 +36,8 @@
       card.innerHTML = `
         <div class="logo">K</div>
         <h1>Koksha</h1>
-        <p>Введи адрес своего сервера — тот же, что открываешь в браузере.</p>
-        <input id="url" placeholder="chat.example.com" autofocus spellcheck="false">
+        <p>Адрес сервера. Обычно менять не нужно — по умолчанию chat.koksha.space.</p>
+        <input id="url" placeholder="chat.koksha.space" autofocus spellcheck="false">
         <button id="go">Подключиться</button>
         <div class="err" id="err"></div>
         <div class="ver" id="ver"></div>`;
@@ -42,6 +45,7 @@
       const go = document.getElementById('go');
       const err = document.getElementById('err');
       if (q.get('url')) url.value = q.get('url');
+      else window.kokshaSetup.defaultUrl().then((d) => { if (!url.value) url.value = d.replace(/^https?:\/\//, '').replace(/\/$/, ''); });
       const save = async () => {
         err.textContent = '';
         go.disabled = true; go.textContent = 'Проверяю…';

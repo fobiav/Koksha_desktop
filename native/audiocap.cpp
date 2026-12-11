@@ -6,6 +6,10 @@
 // Вывод: сырой PCM в stdout — 48000 Гц, 2 канала, 16 бит, little-endian.
 // В stderr пишет "ready", когда захват начался.
 //
+// Второй режим: koksha-audio.exe --rect <HWND> — печатает положение окна
+// («x y ширина высота видимо», в физических пикселях) при каждом изменении.
+// Нужен программе, чтобы рисунки лежали точно поверх показываемого окна.
+//
 // Сборка (Visual Studio Developer Command Prompt):
 //   cl /nologo /EHsc /O2 /std:c++17 /DUNICODE /D_UNICODE audiocap.cpp /Fe:koksha-audio.exe /link mmdevapi.lib ole32.lib
 
@@ -20,6 +24,12 @@
 #include <vector>
 #include <io.h>
 #include <fcntl.h>
+#include <cstring>
+#include <cwchar>
+#include <dwmapi.h>
+
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "user32.lib")
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::RuntimeClass;
@@ -56,8 +66,33 @@ static int fail(const char* what, HRESULT hr, int code) {
   return code;
 }
 
+// Следим за окном и печатаем его рамку, пока окно существует
+static int rectMode(HWND hwnd) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  RECT last = {};
+  int lastVis = -1;
+  while (IsWindow(hwnd)) {
+    RECT r = {};
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(hwnd, &r);
+    const int vis = (IsWindowVisible(hwnd) && !IsIconic(hwnd)) ? 1 : 0;
+    if (vis != lastVis || memcmp(&r, &last, sizeof(r)) != 0) {
+      printf("%ld %ld %ld %ld %d\n", r.left, r.top, r.right - r.left, r.bottom - r.top, vis);
+      fflush(stdout);
+      last = r;
+      lastVis = vis;
+    }
+    Sleep(100);
+  }
+  printf("gone\n");
+  fflush(stdout);
+  return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid>\n"); return 1; }
+  if (argc >= 3 && wcscmp(argv[1], L"--rect") == 0) {
+    return rectMode(reinterpret_cast<HWND>(static_cast<INT_PTR>(_wtoi64(argv[2]))));
+  }
+  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid> | --rect <hwnd>\n"); return 1; }
   const DWORD pid = (DWORD)_wtoi(argv[1]);
   _setmode(_fileno(stdout), _O_BINARY);
 

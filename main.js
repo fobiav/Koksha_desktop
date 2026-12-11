@@ -1,21 +1,25 @@
 'use strict';
 // Koksha для Windows — оболочка над веб-версией мессенджера.
-// Интерфейс грузится с твоего сервера (поэтому обновления сайта приходят сразу),
+// Интерфейс грузится с сервера (поэтому обновления сайта приходят сразу),
 // а сама программа обновляется через GitHub Releases.
 
 const {
   app, BrowserWindow, Tray, Menu, shell, session, desktopCapturer,
-  ipcMain, MessageChannelMain, nativeImage, dialog,
+  ipcMain, MessageChannelMain, nativeImage, dialog, screen, globalShortcut,
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { autoUpdater } = require('electron-updater');
 
+const DEFAULT_URL = 'https://chat.koksha.space/';
+const TITLEBAR_H = 36;
+
 app.setAppUserModelId('app.koksha.desktop');
 // Не даём движку Chromium менять громкость микрофона в настройках Windows
 // (иначе он подкручивает её сам, даже при выключенном автоусилении)
 app.commandLine.appendSwitch('disable-features', 'WebRtcAllowInputVolumeAdjustment,WebRtcHybridAgc,WebRtcAnalogAgcClippingControl');
+app.commandLine.appendSwitch('enable-features', 'DocumentPictureInPictureAPI');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -26,9 +30,10 @@ if (!app.requestSingleInstanceLock()) {
 function main() {
   // ---------- Настройки программы ----------
   const settingsFile = path.join(app.getPath('userData'), 'settings.json');
-  const DEFAULTS = { url: '', closeToTray: true, bounds: { width: 1280, height: 800 } };
+  const DEFAULTS = { url: DEFAULT_URL, closeToTray: true, bounds: { width: 1280, height: 800 } };
   let settings = { ...DEFAULTS };
   try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')) }; } catch { /* первый запуск */ }
+  if (!settings.url) settings.url = DEFAULT_URL; // сервер по умолчанию, без вопроса при первом запуске
   const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2)); } catch { /* не критично */ } };
 
   // ---------- Журнал (для диагностики) ----------
@@ -46,31 +51,42 @@ function main() {
   let tray = null;
   let quitting = false;
   let lastUnread = 0;
+  let busy = false;          // идёт звонок — обновление ставим после него
+  let titlebar = { color: '#17212b', symbolColor: '#e9edf1' };
   const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
+  const fromServer = (u) => !!settings.url && originOf(u) === originOf(settings.url);
 
   function loadApp() {
     if (settings.url) win.loadURL(settings.url);
     else win.loadFile(path.join(__dirname, 'setup.html'));
   }
 
+  // Окно без системной рамки: заголовок рисует сам сайт, кнопки «свернуть/развернуть/закрыть»
+  // остаются системными, но в цветах темы (как в Discord)
+  const frameOptions = () => ({
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: titlebar.color, symbolColor: titlebar.symbolColor, height: TITLEBAR_H },
+  });
+  const webPrefs = () => ({
+    preload: path.join(__dirname, 'preload.js'),
+    contextIsolation: true,
+    sandbox: true,
+    nodeIntegration: false,
+    spellcheck: true,
+  });
+
   function createWindow() {
     const b = settings.bounds || {};
     win = new BrowserWindow({
       width: b.width || 1280, height: b.height || 800, x: b.x, y: b.y,
       minWidth: 420, minHeight: 520,
-      backgroundColor: '#0e1621',
+      backgroundColor: '#17212b',
       title: 'Koksha',
       icon: path.join(__dirname, 'icon.png'),
       autoHideMenuBar: true,
       show: false,
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false,
-        spellcheck: true,
-        additionalArguments: [`--koksha-origin=${originOf(settings.url)}`],
-      },
+      ...frameOptions(),
+      webPreferences: webPrefs(),
     });
     if (b.maximized) win.maximize();
     win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
@@ -89,14 +105,10 @@ function main() {
     });
     win.on('focus', () => win.flashFrame(false));
 
-    // Чужие ссылки открываем в обычном браузере
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/i.test(url)) shell.openExternal(url);
-      return { action: 'deny' };
-    });
+    setupWindowOpen(win);
     win.webContents.on('will-navigate', (e, url) => {
       if (url.startsWith('file:')) return;
-      if (settings.url && originOf(url) !== originOf(settings.url)) { e.preventDefault(); shell.openExternal(url); }
+      if (settings.url && !fromServer(url)) { e.preventDefault(); shell.openExternal(url); }
     });
     // Нет связи с сервером — показываем экран с кнопкой «Повторить»
     win.webContents.on('did-fail-load', (e, code, desc, url, isMain) => {
@@ -105,6 +117,34 @@ function main() {
     });
 
     loadApp();
+  }
+
+  // Ссылки: чат в отдельном окне и вынесенная трансляция открываются в окнах Koksha,
+  // всё остальное — в обычном браузере
+  function setupWindowOpen(w) {
+    w.webContents.setWindowOpenHandler(({ url }) => {
+      if (url === 'about:blank' || url === '') {
+        // Вынесенная трансляция: страница сама переносит в окно видео
+        return { action: 'allow', overrideBrowserWindowOptions: {
+          width: 960, height: 560, minWidth: 320, minHeight: 200, backgroundColor: '#000000', title: 'Трансляция — Koksha',
+          icon: path.join(__dirname, 'icon.png'), autoHideMenuBar: true, ...frameOptions(),
+        } };
+      }
+      if (fromServer(url) && /[?&]solo=/.test(url)) {
+        return { action: 'allow', overrideBrowserWindowOptions: {
+          width: 520, height: 760, minWidth: 360, minHeight: 420, backgroundColor: '#17212b', title: 'Koksha',
+          icon: path.join(__dirname, 'icon.png'), autoHideMenuBar: true, ...frameOptions(), webPreferences: webPrefs(),
+        } };
+      }
+      if (/^https?:/i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    w.webContents.on('did-create-window', (child) => {
+      setupWindowOpen(child);
+      child.webContents.on('will-navigate', (e, url) => {
+        if (!fromServer(url)) { e.preventDefault(); shell.openExternal(url); }
+      });
+    });
   }
 
   function createTray() {
@@ -124,9 +164,11 @@ function main() {
   }
 
   // ---------- Разрешения: микрофон, камера, экран, уведомления ----------
+  let shareSource = null;   // что сейчас показываем: { id, display }
+  let sourceCache = new Map();
   function setupPermissions() {
-    const allowed = new Set(['media', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'display-capture', 'speaker-selection']);
-    const fromApp = (wc) => wc && (wc.getURL().startsWith('file:') || originOf(wc.getURL()) === originOf(settings.url));
+    const allowed = new Set(['media', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'display-capture', 'speaker-selection', 'window-management']);
+    const fromApp = (wc) => wc && (wc.getURL().startsWith('file:') || wc.getURL().startsWith('about:') || fromServer(wc.getURL()));
     session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(allowed.has(perm) && fromApp(wc)));
     session.defaultSession.setPermissionCheckHandler((wc, perm) => allowed.has(perm) && fromApp(wc));
 
@@ -141,6 +183,7 @@ function main() {
         log('Экран: запрос показа, выбран заранее =', pending ? pending.id : 'нет', '→ показываю', chosen ? `${chosen.id} (${chosen.name})` : 'ничего', 'звук системы =', !!loopback);
         pending = null;
         if (!chosen) return cb({});
+        shareSource = { id: chosen.id, display: chosen.display_id || null };
         cb(loopback ? { video: chosen, audio: 'loopback' } : { video: chosen });
       } catch { cb({}); }
     });
@@ -234,13 +277,111 @@ function main() {
   ipcMain.handle('get-sources', async () => {
     log('Экран: страница открыла выбор источника');
     const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: true });
+    sourceCache = new Map(list.map((s) => [s.id, s]));
     return list
-      .filter((s) => !/^Koksha$/i.test(s.name))
+      .filter((s) => !/^Koksha$/i.test(s.name) && !/— Koksha$/.test(s.name))
       .map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen'), thumb: s.thumbnail.toDataURL(), icon: s.appIcon ? s.appIcon.toDataURL() : null }));
   });
 
+  // ---------- Рисунки поверх своего экрана ----------
+  // Прозрачное окно поверх показываемого экрана/окна. В саму демонстрацию оно не попадает
+  // (защита от захвата), а мышь проходит сквозь него, пока не включено рисование.
+  let overlay = null;
+  let overlayInteractive = false;
+  let rectProc = null;
+
+  function stopRectWatch() { if (rectProc) { try { rectProc.kill(); } catch { /* уже */ } rectProc = null; } }
+
+  function placeOverlay(bounds, visible = true) {
+    if (!overlay || overlay.isDestroyed()) return;
+    if (!visible || !bounds || bounds.width < 20 || bounds.height < 20) { overlay.hide(); return; }
+    overlay.setBounds({ x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.round(bounds.width), height: Math.round(bounds.height) });
+    if (!overlay.isVisible()) overlay.showInactive();
+  }
+
+  // Следим за окном, которое показываем: модуль печатает его положение при каждом изменении
+  function watchWindowRect(hwnd) {
+    stopRectWatch();
+    const exe = helperPath();
+    if (!fs.existsSync(exe)) { log('Оверлей: нет модуля для отслеживания окна'); return; }
+    rectProc = spawn(exe, ['--rect', String(hwnd)], { windowsHide: true });
+    let buf = '';
+    rectProc.stdout.on('data', (d) => {
+      buf += String(d);
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (line === 'gone') { placeOverlay(null, false); continue; }
+        const [x, y, w, h, vis] = line.split(/\s+/).map(Number);
+        if (!Number.isFinite(w)) continue;
+        let r = { x, y, width: w, height: h };
+        try { r = screen.screenToDipRect(null, r); } catch { /* не Windows */ }
+        placeOverlay(r, vis === 1);
+      }
+    });
+    rectProc.on('exit', () => { rectProc = null; });
+  }
+
+  function startOverlay() {
+    if (!shareSource || !settings.url) return false;
+    stopOverlay();
+    overlay = new BrowserWindow({
+      show: false, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
+      resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
+      skipTaskbar: true, focusable: false, alwaysOnTop: true, title: 'Рисунки — Koksha',
+      webPreferences: webPrefs(),
+    });
+    overlay.setAlwaysOnTop(true, 'screen-saver');
+    overlay.setContentProtection(true);           // не попадает в демонстрацию
+    overlay.setIgnoreMouseEvents(true, { forward: true });
+    overlay.loadURL(originOf(settings.url) + '/overlay.html');
+    overlay.on('closed', () => { overlay = null; overlayInteractive = false; stopRectWatch(); });
+
+    const [kind, num] = shareSource.id.split(':');
+    if (kind === 'screen') {
+      const displays = screen.getAllDisplays();
+      const d = displays.find((x) => String(x.id) === String(shareSource.display)) || displays.find((x) => String(x.id) === num) || screen.getPrimaryDisplay();
+      overlay.once('ready-to-show', () => placeOverlay(d.bounds));
+    } else if (kind === 'window' && process.platform === 'win32') {
+      overlay.once('ready-to-show', () => watchWindowRect(num));
+    }
+    log('Оверлей: запущен для', shareSource.id);
+    return true;
+  }
+  function stopOverlay() {
+    stopRectWatch();
+    if (overlay && !overlay.isDestroyed()) overlay.destroy();
+    overlay = null;
+    overlayInteractive = false;
+    try { globalShortcut.unregister('CommandOrControl+Shift+D'); } catch { /* нет */ }
+  }
+  function setOverlayInteractive(on) {
+    if (!overlay || overlay.isDestroyed()) return;
+    overlayInteractive = !!on;
+    overlay.setIgnoreMouseEvents(!on, { forward: true });
+    overlay.setFocusable(!!on);
+    if (on) { overlay.showInactive(); overlay.focus(); }
+    overlay.webContents.send('overlay-interactive', overlayInteractive);
+    if (win && !win.isDestroyed()) win.webContents.send('overlay-interactive', overlayInteractive);
+  }
+  ipcMain.handle('overlay-start', () => {
+    const ok = startOverlay();
+    if (ok) {
+      try { globalShortcut.register('CommandOrControl+Shift+D', () => setOverlayInteractive(!overlayInteractive)); } catch { /* занято */ }
+    }
+    return ok;
+  });
+  ipcMain.handle('overlay-stop', () => { stopOverlay(); return true; });
+  ipcMain.handle('overlay-interactive', (e, on) => { setOverlayInteractive(on); return overlayInteractive; });
+  // Штрихи от звонка → в оверлей; штрихи из оверлея → в звонок
+  ipcMain.on('overlay-data', (e, msg) => { if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay-data', msg); });
+  ipcMain.on('overlay-draw', (e, msg) => { if (win && !win.isDestroyed()) win.webContents.send('overlay-draw', msg); });
+
   // ---------- Обновления программы ----------
+  // Проверяем при запуске и раз в час; скачанное обновление ставится сразу,
+  // а если идёт звонок — сразу после него.
   let updateState = { state: 'idle' };
+  let installTimer = null;
   const sendUpdate = (st) => {
     updateState = st;
     if (win && !win.isDestroyed()) win.webContents.send('update-status', st);
@@ -251,8 +392,21 @@ function main() {
   autoUpdater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version, percent: 0 }));
   autoUpdater.on('update-not-available', () => sendUpdate({ state: 'none' }));
   autoUpdater.on('download-progress', (p) => sendUpdate({ state: 'downloading', version: updateState.version, percent: Math.round(p.percent) }));
-  autoUpdater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
+  autoUpdater.on('update-downloaded', (i) => { sendUpdate({ state: 'ready', version: i.version }); scheduleInstall(); });
   autoUpdater.on('error', (err) => sendUpdate({ state: 'error', error: String(err && err.message || err).slice(0, 200) }));
+  function installNow() {
+    log('Обновление: устанавливаю', updateState.version || '');
+    quitting = true;
+    stopAudio(); stopOverlay();
+    autoUpdater.quitAndInstall(true, true);   // тихо и сразу запустить снова
+  }
+  function scheduleInstall() {
+    clearTimeout(installTimer);
+    if (updateState.state !== 'ready') return;
+    if (busy) { log('Обновление: жду конца звонка'); return; }
+    // Небольшая пауза, чтобы окно успело показать «обновляюсь»
+    installTimer = setTimeout(() => { if (!busy) installNow(); }, 4000);
+  }
   function checkUpdates(manual = false) {
     if (!app.isPackaged) { sendUpdate({ state: 'none' }); return; }
     autoUpdater.checkForUpdates().catch(() => {});
@@ -260,7 +414,11 @@ function main() {
   }
   ipcMain.handle('update-check', () => { checkUpdates(); return true; });
   ipcMain.handle('update-status', () => updateState);
-  ipcMain.handle('update-install', () => { quitting = true; stopAudio(); autoUpdater.quitAndInstall(false, true); });
+  ipcMain.handle('update-install', () => installNow());
+  ipcMain.on('set-busy', (e, on) => {
+    busy = !!on;
+    if (!busy) scheduleInstall(); else clearTimeout(installTimer);
+  });
 
   // ---------- Прочее для окна ----------
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), platform: process.platform, server: settings.url }));
@@ -276,6 +434,15 @@ function main() {
     lastUnread = n;
     if (tray) tray.setToolTip(n ? `Koksha — непрочитанных: ${n}` : 'Koksha');
   });
+  // Цвет полосы заголовка и системных кнопок — под тему сайта
+  ipcMain.on('titlebar', (e, t) => {
+    if (!t || !/^#[0-9a-f]{6}$/i.test(t.color) || !/^#[0-9a-f]{6}$/i.test(t.symbolColor)) return;
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (w === win) titlebar = { color: t.color, symbolColor: t.symbolColor };
+    try { if (w && !w.isDestroyed()) w.setTitleBarOverlay({ color: t.color, symbolColor: t.symbolColor, height: TITLEBAR_H }); } catch { /* старая Windows */ }
+    if (w === win) win.setBackgroundColor(t.color);
+  });
+  ipcMain.on('focus-main', () => { if (win) { win.show(); win.focus(); } });
   ipcMain.handle('change-server', () => {
     settings.url = '';
     saveSettings();
@@ -285,6 +452,7 @@ function main() {
   });
   ipcMain.handle('setup-save', async (e, url) => {
     url = String(url || '').trim();
+    if (!url) url = DEFAULT_URL;
     if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
     let u;
     try { u = new URL(url); } catch { return { ok: false, error: 'Это не похоже на адрес сайта' }; }
@@ -302,16 +470,18 @@ function main() {
     return { ok: true };
   });
   ipcMain.handle('setup-retry', () => { loadApp(); return true; });
+  ipcMain.handle('setup-default', () => DEFAULT_URL);
 
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
-  app.on('before-quit', () => { quitting = true; stopAudio(); });
+  app.on('before-quit', () => { quitting = true; stopAudio(); stopOverlay(); });
+  app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* нет */ } });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
   app.whenReady().then(() => {
     setupPermissions();
     createWindow();
     createTray();
-    setTimeout(() => checkUpdates(), 5000);
-    setInterval(() => checkUpdates(), 4 * 3600 * 1000);
+    setTimeout(() => checkUpdates(), 3000);
+    setInterval(() => checkUpdates(), 3600 * 1000);
   }).catch((e) => dialog.showErrorBox('Koksha', String(e)));
 }
