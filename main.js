@@ -418,7 +418,32 @@ function main() {
   ipcMain.on('set-busy', (e, on) => {
     busy = !!on;
     if (!busy) scheduleInstall(); else clearTimeout(installTimer);
+    if (busy) holdMicVolume(); else releaseMicVolume();
   });
+
+  // ---------- Во время звонка громкость микрофона в Windows не меняется ----------
+  // Что бы её ни трогало (движок браузера, драйвер, другие программы) — возвращаем как было.
+  let micVolProc = null;
+  function holdMicVolume() {
+    if (micVolProc || process.platform !== 'win32') return;
+    const exe = helperPath();
+    if (!fs.existsSync(exe)) return;
+    micVolProc = spawn(exe, ['--micvol'], { windowsHide: true });
+    let restored = 0;
+    micVolProc.stdout.on('data', (d) => {
+      for (const line of String(d).split('\n').filter(Boolean)) {
+        if (line.startsWith('restore')) {
+          restored++;
+          if (restored <= 5 || restored % 50 === 0) log('Микрофон: кто-то поменял громкость в Windows, вернули обратно:', line.slice(8), restored > 5 ? `(всего ${restored} раз)` : '');
+        } else log('Микрофон: держим громкость', line.slice(5) + '%');
+      }
+    });
+    micVolProc.on('exit', () => { micVolProc = null; });
+  }
+  function releaseMicVolume() {
+    if (micVolProc) { try { micVolProc.kill(); } catch { /* уже */ } micVolProc = null; }
+  }
+  app.on('will-quit', releaseMicVolume);
 
   // ---------- Прочее для окна ----------
   ipcMain.handle('app-info', () => ({ version: app.getVersion(), platform: process.platform, server: settings.url }));

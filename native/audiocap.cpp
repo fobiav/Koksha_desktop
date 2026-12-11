@@ -6,6 +6,8 @@
 // Вывод: сырой PCM в stdout — 48000 Гц, 2 канала, 16 бит, little-endian.
 // В stderr пишет "ready", когда захват начался.
 //
+// Третий режим: koksha-audio.exe --micvol — пока работает, держит громкость всех микрофонов
+// в Windows такой, какой она была при запуске (во время звонка её никто не сдвинет).
 // Второй режим: koksha-audio.exe --rect <HWND> — печатает положение окна
 // («x y ширина высота видимо», в физических пикселях) при каждом изменении.
 // Нужен программе, чтобы рисунки лежали точно поверх показываемого окна.
@@ -27,6 +29,10 @@
 #include <cstring>
 #include <cwchar>
 #include <dwmapi.h>
+#include <endpointvolume.h>
+#include <string>
+#include <map>
+#include <iterator>
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "user32.lib")
@@ -88,11 +94,85 @@ static int rectMode(HWND hwnd) {
   return 0;
 }
 
+// ---------- Держим системную громкость микрофонов ----------
+static std::string utf8(const wchar_t* w) {
+  if (!w) return "";
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  std::string out(n > 0 ? n - 1 : 0, '\0');
+  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, &out[0], n, nullptr, nullptr);
+  return out;
+}
+
+// PKEY_Device_FriendlyName (своя копия, чтобы не тянуть initguid)
+static const PROPERTYKEY kFriendlyName = { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
+
+struct MicVol {
+  Microsoft::WRL::ComPtr<IAudioEndpointVolume> vol;
+  std::string name;
+  float level = 0;
+  bool seen = false;
+};
+
+static int micVolMode() {
+  using Microsoft::WRL::ComPtr;
+  HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(hr)) return fail("CoInitializeEx", hr, 2);
+  ComPtr<IMMDeviceEnumerator> en;
+  hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+  if (FAILED(hr)) return fail("MMDeviceEnumerator", hr, 3);
+  std::map<std::wstring, MicVol> mics;
+  int tick = 0;
+  fprintf(stderr, "ready\n"); fflush(stderr);
+  for (;;) {
+    if (tick % 25 == 0) {                       // раз в 5 с ищем новые микрофоны
+      for (auto& m : mics) m.second.seen = false;
+      ComPtr<IMMDeviceCollection> list;
+      UINT count = 0;
+      if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &list))) list->GetCount(&count);
+      for (UINT i = 0; i < count; i++) {
+        ComPtr<IMMDevice> dev;
+        if (FAILED(list->Item(i, &dev))) continue;
+        LPWSTR id = nullptr;
+        if (FAILED(dev->GetId(&id))) continue;
+        std::wstring key(id);
+        CoTaskMemFree(id);
+        auto it = mics.find(key);
+        if (it != mics.end()) { it->second.seen = true; continue; }
+        MicVol m;
+        if (FAILED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, &m.vol))) continue;
+        ComPtr<IPropertyStore> props;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props))) {
+          PROPVARIANT pv; PropVariantInit(&pv);
+          if (SUCCEEDED(props->GetValue(kFriendlyName, &pv)) && pv.vt == VT_LPWSTR) m.name = utf8(pv.pwszVal);
+          PropVariantClear(&pv);
+        }
+        m.vol->GetMasterVolumeLevelScalar(&m.level);
+        m.seen = true;
+        printf("hold %d %s\n", (int)(m.level * 100 + 0.5f), m.name.c_str()); fflush(stdout);
+        mics[key] = m;
+      }
+      for (auto it = mics.begin(); it != mics.end();) it = it->second.seen ? std::next(it) : mics.erase(it);
+    }
+    for (auto& kv : mics) {
+      MicVol& m = kv.second;
+      float now = 0;
+      if (FAILED(m.vol->GetMasterVolumeLevelScalar(&now))) continue;
+      if (now < m.level - 0.005f || now > m.level + 0.005f) {
+        m.vol->SetMasterVolumeLevelScalar(m.level, nullptr);
+        printf("restore %d %d %s\n", (int)(now * 100 + 0.5f), (int)(m.level * 100 + 0.5f), m.name.c_str()); fflush(stdout);
+      }
+    }
+    tick++;
+    Sleep(200);
+  }
+}
+
 int wmain(int argc, wchar_t** argv) {
   if (argc >= 3 && wcscmp(argv[1], L"--rect") == 0) {
     return rectMode(reinterpret_cast<HWND>(static_cast<INT_PTR>(_wtoi64(argv[2]))));
   }
-  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid> | --rect <hwnd>\n"); return 1; }
+  if (argc >= 2 && wcscmp(argv[1], L"--micvol") == 0) return micVolMode();
+  if (argc < 2) { fprintf(stderr, "usage: koksha-audio.exe <pid> | --rect <hwnd> | --micvol\n"); return 1; }
   const DWORD pid = (DWORD)_wtoi(argv[1]);
   _setmode(_fileno(stdout), _O_BINARY);
 
