@@ -169,28 +169,14 @@ function main() {
   // ---------- Файлы: Загрузки\KokshaDownloads (скачанное) и его подпапка «Кэш» (картинки из чатов) ----------
   const dlDir = path.join(app.getPath('downloads'), 'KokshaDownloads');
   const imgCacheDir = path.join(dlDir, 'Кэш');
-  const CACHE_MAX = 1024 * 1024 * 1024;   // больше 1 ГБ кэш не растёт — старое удаляется
   const dirFiles = (dir) => {
     const out = [];
     try { for (const f of fs.readdirSync(dir)) { try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) out.push({ f: path.join(dir, f), size: st.size, t: st.mtimeMs }); } catch { /* исчез */ } } } catch { /* нет папки */ }
     return out;
   };
   const dirSize = (dir) => dirFiles(dir).reduce((a, x) => a + x.size, 0);
-  let trimTimer = null;
-  function trimCache() {
-    const files = dirFiles(imgCacheDir);
-    let total = files.reduce((a, x) => a + x.size, 0);
-    if (total <= CACHE_MAX) return;
-    files.sort((a, b) => a.t - b.t);
-    for (const x of files) {
-      if (total <= CACHE_MAX * 0.8) break;
-      try { fs.unlinkSync(x.f); total -= x.size; } catch { /* занят */ }
-    }
-    log('Кэш картинок: почищено старое, осталось', Math.round(total / 1048576), 'МБ');
-  }
   function setupFiles() {
     try { fs.mkdirSync(imgCacheDir, { recursive: true }); } catch (e) { log('Файлы: не удалось создать папку', dlDir, e.message); }
-    setTimeout(trimCache, 10000);
     protocol.handle('koksha-file', async (req) => {
       try {
         const u = new URL(req.url);
@@ -201,9 +187,8 @@ function main() {
         const r = await net.fetch(new URL('/uploads/' + name, settings.url).toString());
         if (!r.ok) return new Response('', { status: r.status });
         const buf = Buffer.from(await r.arrayBuffer());
-        fs.mkdir(imgCacheDir, { recursive: true }, () => fs.writeFile(file, buf, () => {
-          clearTimeout(trimTimer); trimTimer = setTimeout(trimCache, 30000);
-        }));
+        // Локально кэш не ограничиваем — лимиты только на сервере
+        fs.mkdir(imgCacheDir, { recursive: true }, () => fs.writeFile(file, buf, () => {}));
         return new Response(buf, { headers: { 'content-type': r.headers.get('content-type') || 'application/octet-stream' } });
       } catch (e) {
         log('Кэш картинок: ошибка', e.message);
@@ -228,7 +213,7 @@ function main() {
       });
     });
     ipcMain.handle('cache-info', async () => ({
-      images: dirSize(imgCacheDir), http: await session.defaultSession.getCacheSize().catch(() => 0), dir: dlDir, max: CACHE_MAX,
+      images: dirSize(imgCacheDir), http: await session.defaultSession.getCacheSize().catch(() => 0), dir: dlDir,
     }));
     ipcMain.handle('cache-clear', async () => {
       const before = dirSize(imgCacheDir) + (await session.defaultSession.getCacheSize().catch(() => 0));
