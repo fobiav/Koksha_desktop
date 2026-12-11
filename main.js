@@ -449,6 +449,11 @@ function main() {
   const notifyIcons = new Map();
   async function iconFor(url) {
     if (!url) return nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+    // Готовая круглая аватарка в PNG от сайта (WebP Windows в уведомлениях не показывает)
+    if (/^data:image\/(png|jpeg);base64,/.test(url) && url.length < 400000) {
+      const img = nativeImage.createFromDataURL(url);
+      if (!img.isEmpty()) return img;
+    }
     if (notifyIcons.has(url)) return notifyIcons.get(url);
     let img = null;
     try {
