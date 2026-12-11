@@ -52,6 +52,7 @@ function main() {
 
   let win = null;
   let tray = null;
+  const popoutWins = new Map();   // имя окна -> вынесенная трансляция
   let quitting = false;
   let lastUnread = 0;
   let busy = false;          // идёт звонок — обновление ставим после него
@@ -125,12 +126,13 @@ function main() {
   // Ссылки: чат в отдельном окне и вынесенная трансляция открываются в окнах Koksha,
   // всё остальное — в обычном браузере
   function setupWindowOpen(w) {
-    w.webContents.setWindowOpenHandler(({ url }) => {
+    w.webContents.setWindowOpenHandler(({ url, frameName }) => {
       if (url === 'about:blank' || url === '') {
-        // Вынесенная трансляция: страница сама переносит в окно видео
+        // Вынесенная трансляция/камера: окно без рамки, перетаскивается за любое место; мини-окно — всегда поверх
+        const mini = String(frameName || '').startsWith('koksha-stream-mini');
         return { action: 'allow', overrideBrowserWindowOptions: {
-          width: 960, height: 560, minWidth: 320, minHeight: 200, backgroundColor: '#000000', title: 'Трансляция — Koksha',
-          icon: path.join(__dirname, 'icon.png'), autoHideMenuBar: true, ...frameOptions(),
+          width: mini ? 400 : 960, height: mini ? 225 : 560, minWidth: 200, minHeight: 112, backgroundColor: '#000000', title: 'Трансляция — Koksha',
+          icon: path.join(__dirname, 'icon.png'), autoHideMenuBar: true, frame: false, alwaysOnTop: mini, skipTaskbar: mini,
         } };
       }
       if (fromServer(url) && /[?&]solo=/.test(url)) {
@@ -142,7 +144,13 @@ function main() {
       if (/^https?:/i.test(url)) shell.openExternal(url);
       return { action: 'deny' };
     });
-    w.webContents.on('did-create-window', (child) => {
+    w.webContents.on('did-create-window', (child, details) => {
+      const name = String((details && details.frameName) || '');
+      if (name.startsWith('koksha-stream-')) {
+        popoutWins.set(name, child);
+        if (name.startsWith('koksha-stream-mini')) { child.setAlwaysOnTop(true, 'floating'); child.setVisibleOnAllWorkspaces(true); }
+        child.on('closed', () => { if (popoutWins.get(name) === child) popoutWins.delete(name); });
+      }
       setupWindowOpen(child);
       child.webContents.on('will-navigate', (e, url) => {
         if (!fromServer(url)) { e.preventDefault(); shell.openExternal(url); }
@@ -159,8 +167,6 @@ function main() {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Открыть Koksha', click: show },
       { label: 'Проверить обновления', click: () => checkUpdates(true) },
-      { label: 'Проверка звука демонстрации', click: () => openDiag() },
-      { label: 'Открыть папку с журналом', click: () => shell.openPath(app.getPath('userData')) },
       { type: 'separator' },
       { label: 'Выход', click: () => { quitting = true; app.quit(); } },
     ]));
@@ -533,7 +539,10 @@ function main() {
     try { if (w && !w.isDestroyed()) w.setTitleBarOverlay({ color: t.color, symbolColor: t.symbolColor, height: TITLEBAR_H }); } catch { /* старая Windows */ }
     if (w === win) win.setBackgroundColor(t.color);
   });
-  ipcMain.on('focus-main', () => { if (win) { win.show(); win.focus(); } });
+  ipcMain.on('focus-main', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  // Поверх всех окон: своё окно (отдельный чат) или вынесенная трансляция
+  ipcMain.on('win-on-top', (e, on) => { const bw = BrowserWindow.fromWebContents(e.sender); if (bw) bw.setAlwaysOnTop(!!on, 'floating'); });
+  ipcMain.on('popout-on-top', (e, name, on) => { const bw = popoutWins.get(String(name)); if (bw && !bw.isDestroyed()) bw.setAlwaysOnTop(!!on, 'floating'); });
 
   // Системные уведомления Windows (поверх всех окон). Нажатие — открыть Koksha на нужном чате.
   // Картинку-аватар скачиваем, если она пришла ссылкой на наш сервер.

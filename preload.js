@@ -73,6 +73,8 @@ if (ours && location.pathname === '/overlay.html') {
     setBusy: (on) => ipcRenderer.send('set-busy', !!on),
     titlebar,
     focusMain: () => ipcRenderer.send('focus-main'),
+    setOnTop: (on) => ipcRenderer.send('win-on-top', !!on),
+    popoutOnTop: (name, on) => ipcRenderer.send('popout-on-top', String(name), !!on),
     // Системное уведомление Windows
     notify: (n) => ipcRenderer.send('notify', n),
     onNotifyClick: (fn) => { notifyClickListeners.add(fn); },
