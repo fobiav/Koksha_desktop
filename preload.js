@@ -3,8 +3,14 @@
 // и только для адреса твоего сервера.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const arg = process.argv.find((a) => a.startsWith('--koksha-origin='));
-const origin = arg ? arg.slice('--koksha-origin='.length) : '';
+// Адрес сервера спрашиваем у программы напрямую: в режиме sandbox
+// process.argv в preload может не содержать наших аргументов.
+let origin = '';
+try { origin = ipcRenderer.sendSync('koksha-origin') || ''; } catch { /* пусто */ }
+if (!origin) {
+  const arg = (process.argv || []).find((a) => a.startsWith('--koksha-origin='));
+  origin = arg ? arg.slice('--koksha-origin='.length) : '';
+}
 
 if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
   contextBridge.exposeInMainWorld('kokshaDiag', {
@@ -21,7 +27,10 @@ if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
     retry: () => ipcRenderer.invoke('setup-retry'),
     info: () => ipcRenderer.invoke('app-info'),
   });
-} else if (origin && location.origin === origin) {
+} else if (location.protocol.startsWith('http')) {
+  ipcRenderer.send('log', `Мост: страница ${location.origin}, сервер ${origin || '(нет)'} → ${origin && location.origin === origin ? 'подключён' : 'НЕ подключён'}`);
+}
+if (location.protocol.startsWith('http') && origin && location.origin === origin) {
   // Порт со звуком компьютера передаём в страницу
   ipcRenderer.on('audio-port', (e) => window.postMessage('koksha-audio-port', location.origin, e.ports));
   const updateListeners = new Set();

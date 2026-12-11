@@ -210,6 +210,7 @@ function main() {
   ipcMain.handle('audio-stats', () => audioStats);
   ipcMain.handle('open-logs', () => shell.openPath(app.getPath('userData')));
   ipcMain.on('log', (e, msg) => log('Окно:', String(msg).slice(0, 500)));
+  ipcMain.on('koksha-origin', (e) => { e.returnValue = originOf(settings.url); });
 
   // Окно проверки звука демонстрации
   let diagWin = null;
