@@ -5,7 +5,7 @@
 ## Правила работы
 - Экономим лимиты: браузерные тесты, скриншоты и прочие тяжёлые проверки — **только по просьбе**. По умолчанию достаточно `node --check`.
 - Файлы в `.github/` меняем только после явного разрешения.
-- Новая версия программы: поднять `version` в package.json → commit → `git tag vX.Y.Z` → push тега → `gh workflow run build.yml --ref main`. Без тега релиз падает с ошибкой «Published releases must have a valid tag».
+- Новая версия программы: поднять `version` в package.json → commit → push в main → пользователь жмёт Actions → «Сборка Koksha» → Run workflow (тег vX.Y.Z сборка создаёт сама). Отправка тегов из чата блокируется сетью (403), `gh` здесь не залогинен.
 - Логи сборки: `gh run view <id> --log-failed`. GraphQL недоступен, только `gh api repos/...`.
 
 ## Две части проекта

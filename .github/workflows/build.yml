@@ -1,6 +1,6 @@
 # Сборка установщика Koksha для Windows и публикация релиза.
-# Запуск: вкладка Actions → «Сборка Koksha» → Run workflow
-# (или отправить тег вида v1.0.1). Версия берётся из package.json.
+# Запуск: вкладка Actions → «Сборка Koksha» → Run workflow — тег vX.Y.Z
+# создаётся сам из версии в package.json (или отправить тег вручную).
 name: Сборка Koksha
 
 on:
@@ -32,6 +32,22 @@ jobs:
 
       - name: Зависимости
         run: npm install
+
+      - name: Тег версии (при ручном запуске)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          V="v$(node -p "require('./package.json').version")"
+          git fetch --tags --quiet
+          if git rev-parse -q --verify "refs/tags/$V" >/dev/null; then
+            echo "Тег $V уже есть"
+          else
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git tag "$V"
+            git push origin "$V"
+            echo "Создан тег $V"
+          fi
 
       - name: Сборка установщика и релиз
         run: npx electron-builder --win --publish always
