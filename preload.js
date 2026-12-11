@@ -88,5 +88,10 @@ if (ours && location.pathname === '/overlay.html') {
     overlaySend: (msg) => ipcRenderer.send('overlay-data', msg),
     onOverlayDraw: (fn) => { overlayListeners.add(fn); },
     onOverlayMode: (fn) => { overlayModeListeners.add(fn); },
+    // Кэш картинок и папка KokshaDownloads
+    fileCache: true,
+    cacheInfo: () => ipcRenderer.invoke('cache-info'),
+    cacheClear: () => ipcRenderer.invoke('cache-clear'),
+    openDownloads: () => ipcRenderer.invoke('open-downloads'),
   });
 }

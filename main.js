@@ -5,8 +5,9 @@
 
 const {
   app, BrowserWindow, Tray, Menu, shell, session, desktopCapturer,
-  ipcMain, MessageChannelMain, nativeImage, dialog, screen, globalShortcut, Notification,
+  ipcMain, MessageChannelMain, nativeImage, dialog, screen, globalShortcut, Notification, protocol, net,
 } = require('electron');
+const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -16,6 +17,8 @@ const DEFAULT_URL = 'https://chat.koksha.space/';
 const TITLEBAR_H = 36;
 
 app.setAppUserModelId('app.koksha.desktop');
+// koksha-file://cache/uploads/<файл> — картинки из чатов через кэш в папке KokshaDownloads\Кэш
+protocol.registerSchemesAsPrivileged([{ scheme: 'koksha-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
 // Не даём движку Chromium менять громкость микрофона в настройках Windows
 // (иначе он подкручивает её сам, даже при выключенном автоусилении)
 app.commandLine.appendSwitch('disable-features', 'WebRtcAllowInputVolumeAdjustment,WebRtcHybridAgc,WebRtcAnalogAgcClippingControl');
@@ -161,6 +164,82 @@ function main() {
       { type: 'separator' },
       { label: 'Выход', click: () => { quitting = true; app.quit(); } },
     ]));
+  }
+
+  // ---------- Файлы: Загрузки\KokshaDownloads (скачанное) и его подпапка «Кэш» (картинки из чатов) ----------
+  const dlDir = path.join(app.getPath('downloads'), 'KokshaDownloads');
+  const imgCacheDir = path.join(dlDir, 'Кэш');
+  const CACHE_MAX = 1024 * 1024 * 1024;   // больше 1 ГБ кэш не растёт — старое удаляется
+  const dirFiles = (dir) => {
+    const out = [];
+    try { for (const f of fs.readdirSync(dir)) { try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) out.push({ f: path.join(dir, f), size: st.size, t: st.mtimeMs }); } catch { /* исчез */ } } } catch { /* нет папки */ }
+    return out;
+  };
+  const dirSize = (dir) => dirFiles(dir).reduce((a, x) => a + x.size, 0);
+  let trimTimer = null;
+  function trimCache() {
+    const files = dirFiles(imgCacheDir);
+    let total = files.reduce((a, x) => a + x.size, 0);
+    if (total <= CACHE_MAX) return;
+    files.sort((a, b) => a.t - b.t);
+    for (const x of files) {
+      if (total <= CACHE_MAX * 0.8) break;
+      try { fs.unlinkSync(x.f); total -= x.size; } catch { /* занят */ }
+    }
+    log('Кэш картинок: почищено старое, осталось', Math.round(total / 1048576), 'МБ');
+  }
+  function setupFiles() {
+    try { fs.mkdirSync(imgCacheDir, { recursive: true }); } catch (e) { log('Файлы: не удалось создать папку', dlDir, e.message); }
+    setTimeout(trimCache, 10000);
+    protocol.handle('koksha-file', async (req) => {
+      try {
+        const u = new URL(req.url);
+        const name = path.basename(u.pathname);
+        if (u.hostname !== 'cache' || !/^[A-Za-z0-9_-]+(\.[a-z0-9]{1,8})?$/.test(name) || !settings.url) return new Response('', { status: 404 });
+        const file = path.join(imgCacheDir, name);
+        if (fs.existsSync(file)) return net.fetch(pathToFileURL(file).toString());
+        const r = await net.fetch(new URL('/uploads/' + name, settings.url).toString());
+        if (!r.ok) return new Response('', { status: r.status });
+        const buf = Buffer.from(await r.arrayBuffer());
+        fs.mkdir(imgCacheDir, { recursive: true }, () => fs.writeFile(file, buf, () => {
+          clearTimeout(trimTimer); trimTimer = setTimeout(trimCache, 30000);
+        }));
+        return new Response(buf, { headers: { 'content-type': r.headers.get('content-type') || 'application/octet-stream' } });
+      } catch (e) {
+        log('Кэш картинок: ошибка', e.message);
+        return new Response('', { status: 502 });
+      }
+    });
+    // Всё, что скачивается, — сразу в KokshaDownloads, без вопроса «куда сохранить»
+    session.defaultSession.on('will-download', (e, item) => {
+      try { fs.mkdirSync(dlDir, { recursive: true }); } catch { /* есть */ }
+      const name = (item.getFilename() || 'файл').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+      const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
+      let target = path.join(dlDir, name);
+      for (let i = 2; fs.existsSync(target); i++) target = path.join(dlDir, `${base} (${i})${ext}`);
+      item.setSavePath(target);
+      item.once('done', (ev, state) => {
+        if (state !== 'completed') return;
+        log('Скачано:', target);
+        if (!Notification.isSupported()) return;
+        const n = new Notification({ title: 'Файл сохранён', body: `${path.basename(target)} — в Загрузки\\KokshaDownloads`, icon: path.join(__dirname, 'icon.png'), silent: true });
+        n.on('click', () => shell.showItemInFolder(target));
+        n.show();
+      });
+    });
+    ipcMain.handle('cache-info', async () => ({
+      images: dirSize(imgCacheDir), http: await session.defaultSession.getCacheSize().catch(() => 0), dir: dlDir, max: CACHE_MAX,
+    }));
+    ipcMain.handle('cache-clear', async () => {
+      const before = dirSize(imgCacheDir) + (await session.defaultSession.getCacheSize().catch(() => 0));
+      for (const x of dirFiles(imgCacheDir)) { try { fs.unlinkSync(x.f); } catch { /* занят */ } }
+      await session.defaultSession.clearCache().catch(() => {});
+      await session.defaultSession.clearStorageData({ storages: ['shadercache', 'cachestorage'] }).catch(() => {});
+      const after = dirSize(imgCacheDir) + (await session.defaultSession.getCacheSize().catch(() => 0));
+      log('Кэш очищен, освобождено', Math.round((before - after) / 1048576), 'МБ');
+      return { freed: Math.max(0, before - after) };
+    });
+    ipcMain.handle('open-downloads', () => { try { fs.mkdirSync(dlDir, { recursive: true }); } catch { /* есть */ } return shell.openPath(dlDir); });
   }
 
   // ---------- Разрешения: микрофон, камера, экран, уведомления ----------
@@ -552,6 +631,7 @@ function main() {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
   app.whenReady().then(() => {
+    setupFiles();
     setupPermissions();
     createWindow();
     createTray();
