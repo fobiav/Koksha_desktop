@@ -1,7 +1,7 @@
 {
   "name": "koksha",
   "productName": "Koksha",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Koksha — мессенджер для своих",
   "author": "Koksha",
   "main": "main.js",
@@ -24,6 +24,7 @@
       "main.js",
       "preload.js",
       "setup.html",
+      "diag.html",
       "icon.png"
     ],
     "extraResources": [

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Проверка звука — Koksha</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 22px; font-family: "Segoe UI", system-ui, sans-serif; background: #17212b; color: #e9edf1; }
+    h1 { font-size: 18px; margin: 0 0 6px; }
+    p { color: #8b9aab; font-size: 13px; line-height: 1.45; margin: 0 0 14px; }
+    .meter { height: 14px; background: #0e1621; border-radius: 7px; overflow: hidden; margin: 10px 0; }
+    .fill { height: 100%; width: 0; background: #3fb950; transition: width .1s; }
+    .row { display: flex; justify-content: space-between; font-size: 13px; padding: 5px 0; border-bottom: 1px solid #ffffff10; }
+    .row span { color: #8b9aab; }
+    .status { margin: 12px 0; font-weight: 600; font-size: 14px; min-height: 40px; }
+    .ok { color: #3fb950; } .bad { color: #ff7b7f; } .wait { color: #f0b232; }
+    button { padding: 9px 14px; border: 0; border-radius: 8px; background: #5288c1; color: #fff; font-weight: 600; cursor: pointer; margin-right: 6px; }
+    button.ghost { background: #242f3d; }
+  </style>
+</head>
+<body>
+  <h1>Проверка звука демонстрации</h1>
+  <p>Включи музыку или видео в любой другой программе (браузер, плеер, игра). Полоска должна двигаться. Звук самой Koksha сюда специально не попадает.</p>
+  <div class="meter"><div class="fill" id="fill"></div></div>
+  <div class="status wait" id="status">Запускаю модуль…</div>
+  <div class="row"><span>Модуль</span><b id="run">—</b></div>
+  <div class="row"><span>Получено звука</span><b id="bytes">0</b></div>
+  <div class="row"><span>Версия</span><b id="ver">—</b></div>
+  <p style="margin-top:14px">Если что-то не так — нажми «Журнал» и пришли файл <b>koksha.log</b>.</p>
+  <button id="restart">Перезапустить проверку</button>
+  <button class="ghost" id="logs">Журнал</button>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let timer = null;
+    const fmt = (b) => b < 1024 * 1024 ? Math.round(b / 1024) + ' КБ' : (b / 1024 / 1024).toFixed(1) + ' МБ';
+    async function run() {
+      clearInterval(timer);
+      $('status').className = 'status wait'; $('status').textContent = 'Запускаю модуль…';
+      const r = await window.kokshaDiag.start();
+      if (!r.ok) { $('status').className = 'status bad'; $('status').textContent = '❌ ' + r.error; $('run').textContent = 'не работает'; return; }
+      $('run').textContent = 'запущен ✓';
+      let silentFor = 0;
+      timer = setInterval(async () => {
+        const st = await window.kokshaDiag.stats();
+        $('fill').style.width = Math.min(100, st.peak * 140) + '%';
+        $('bytes').textContent = fmt(st.bytes);
+        if (!st.running) { $('status').className = 'status bad'; $('status').textContent = '❌ Модуль остановился' + (st.error ? ': ' + st.error : ''); $('run').textContent = 'остановлен'; clearInterval(timer); return; }
+        if (st.peak > 0.01) { $('status').className = 'status ok'; $('status').textContent = '✅ Звук компьютера захватывается'; silentFor = 0; }
+        else if (++silentFor > 30) { $('status').className = 'status wait'; $('status').textContent = st.bytes ? 'Звук идёт, но сейчас тишина — включи музыку в другой программе' : 'Пока тихо. Включи музыку в другой программе (не в Koksha)'; }
+      }, 100);
+    }
+    $('restart').onclick = run;
+    $('logs').onclick = () => window.kokshaDiag.openLogs();
+    window.kokshaDiag.info().then((i) => { $('ver').textContent = i.version; });
+    run();
+  </script>
+</body>
+</html>

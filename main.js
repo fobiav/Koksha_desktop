@@ -13,6 +13,9 @@ const { spawn } = require('node:child_process');
 const { autoUpdater } = require('electron-updater');
 
 app.setAppUserModelId('app.koksha.desktop');
+// Не даём движку Chromium менять громкость микрофона в настройках Windows
+// (иначе он подкручивает её сам, даже при выключенном автоусилении)
+app.commandLine.appendSwitch('disable-features', 'WebRtcAllowInputVolumeAdjustment,WebRtcHybridAgc,WebRtcAnalogAgcClippingControl');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -27,6 +30,17 @@ function main() {
   let settings = { ...DEFAULTS };
   try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')) }; } catch { /* первый запуск */ }
   const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2)); } catch { /* не критично */ } };
+
+  // ---------- Журнал (для диагностики) ----------
+  const logFile = path.join(app.getPath('userData'), 'koksha.log');
+  const log = (...a) => {
+    const line = `[${new Date().toISOString()}] ${a.join(' ')}\n`;
+    try {
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) fs.renameSync(logFile, logFile + '.old');
+      fs.appendFileSync(logFile, line);
+    } catch { /* не критично */ }
+  };
+  log('Запуск Koksha', app.getVersion(), process.platform, require('node:os').release());
 
   let win = null;
   let tray = null;
@@ -102,6 +116,8 @@ function main() {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Открыть Koksha', click: show },
       { label: 'Проверить обновления', click: () => checkUpdates(true) },
+      { label: 'Проверка звука демонстрации', click: () => openDiag() },
+      { label: 'Открыть папку с журналом', click: () => shell.openPath(app.getPath('userData')) },
       { type: 'separator' },
       { label: 'Выход', click: () => { quitting = true; app.quit(); } },
     ]));
@@ -131,49 +147,85 @@ function main() {
 
   // ---------- Звук компьютера без звука самой Koksha ----------
   let audioProc = null;
+  let audioStats = { running: false, bytes: 0, peak: 0, error: null };
   const helperPath = () => app.isPackaged
     ? path.join(process.resourcesPath, 'native', 'koksha-audio.exe')
     : path.join(__dirname, 'native', 'bin', 'koksha-audio.exe');
 
   function stopAudio() {
-    if (audioProc) { try { audioProc.kill(); } catch { /* уже */ } audioProc = null; }
+    if (audioProc) { log('Звук: остановлен, получено байт', audioStats.bytes); try { audioProc.kill(); } catch { /* уже */ } audioProc = null; }
+    audioStats.running = false;
   }
 
-  ipcMain.handle('audio-start', (e) => new Promise((resolve) => {
-    stopAudio();
-    if (process.platform !== 'win32') return resolve({ ok: false, error: 'Только для Windows' });
-    const exe = helperPath();
-    if (!fs.existsSync(exe)) return resolve({ ok: false, error: 'Нет модуля захвата звука' });
-    // Захватываем всё, КРОМЕ процессов Koksha (окно, звук, GPU — все потомки этого процесса)
-    const proc = spawn(exe, [String(process.pid)], { windowsHide: true });
-    audioProc = proc;
+  // Запуск модуля; onData получает целые кадры PCM (ArrayBuffer)
+  function startAudio(onData) {
+    return new Promise((resolve) => {
+      stopAudio();
+      audioStats = { running: false, bytes: 0, peak: 0, error: null };
+      if (process.platform !== 'win32') return resolve({ ok: false, error: 'Только для Windows' });
+      const exe = helperPath();
+      log('Звук: запуск', exe, 'существует =', fs.existsSync(exe), 'pid =', process.pid);
+      if (!fs.existsSync(exe)) { audioStats.error = 'Нет модуля захвата звука'; return resolve({ ok: false, error: audioStats.error }); }
+      const proc = spawn(exe, [String(process.pid)], { windowsHide: true });
+      audioProc = proc;
+      let settled = false;
+      let rest = Buffer.alloc(0);
+      const done = (res) => { if (!settled) { settled = true; resolve(res); } };
+      proc.stderr.on('data', (d) => {
+        const text = String(d).trim();
+        log('Звук (модуль):', text);
+        if (text.includes('ready')) { audioStats.running = true; done({ ok: true }); }
+        else if (text.includes('error')) audioStats.error = text;
+      });
+      proc.stdout.on('data', (chunk) => {
+        const buf = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+        const usable = buf.length - (buf.length % 4);
+        rest = buf.subarray(usable);
+        if (!usable) return;
+        audioStats.bytes += usable;
+        // пиковая громкость для окна проверки
+        let peak = 0;
+        for (let i = 0; i < usable; i += 64) { const v = Math.abs(buf.readInt16LE(i)); if (v > peak) peak = v; }
+        audioStats.peak = Math.max(audioStats.peak * 0.85, peak / 32768);
+        if (onData) onData(buf.buffer.slice(buf.byteOffset, buf.byteOffset + usable));
+      });
+      proc.on('exit', (code) => {
+        log('Звук: модуль завершился, код', code);
+        if (!audioStats.error && code) audioStats.error = `Модуль завершился с кодом ${code}`;
+        done({ ok: false, error: audioStats.error || `Модуль захвата звука завершился (код ${code}). Нужна Windows 10 версии 2004 или новее.` });
+        if (audioProc === proc) { audioProc = null; audioStats.running = false; }
+      });
+      proc.on('error', (err) => { log('Звук: ошибка запуска', err.message); audioStats.error = err.message; done({ ok: false, error: err.message }); });
+      setTimeout(() => done({ ok: false, error: 'Модуль захвата звука не ответил' }), 4000);
+    });
+  }
+
+  ipcMain.handle('audio-start', async (e) => {
     const { port1, port2 } = new MessageChannelMain();
-    let settled = false;
-    let rest = Buffer.alloc(0);
-    const done = (res) => { if (!settled) { settled = true; resolve(res); } };
-    proc.stderr.on('data', (d) => {
-      if (String(d).includes('ready')) {
-        e.sender.postMessage('audio-port', null, [port2]);
-        done({ ok: true });
-      }
+    const res = await startAudio((ab) => { try { port1.postMessage(ab); } catch { /* окно закрылось */ } });
+    if (res.ok) e.sender.postMessage('audio-port', null, [port2]);
+    log('Звук: старт для демонстрации →', JSON.stringify(res));
+    return res;
+  });
+  ipcMain.handle('audio-stats', () => audioStats);
+  ipcMain.handle('open-logs', () => shell.openPath(app.getPath('userData')));
+  ipcMain.on('log', (e, msg) => log('Окно:', String(msg).slice(0, 500)));
+
+  // Окно проверки звука демонстрации
+  let diagWin = null;
+  function openDiag() {
+    if (diagWin && !diagWin.isDestroyed()) { diagWin.focus(); return; }
+    diagWin = new BrowserWindow({
+      width: 460, height: 420, resizable: false, title: 'Проверка звука — Koksha', backgroundColor: '#17212b',
+      icon: path.join(__dirname, 'icon.png'), autoHideMenuBar: true,
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
     });
-    proc.stdout.on('data', (chunk) => {
-      // Отправляем только целые кадры (4 байта: 2 канала × 16 бит)
-      const buf = rest.length ? Buffer.concat([rest, chunk]) : chunk;
-      const usable = buf.length - (buf.length % 4);
-      rest = buf.subarray(usable);
-      if (!usable) return;
-      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + usable);
-      try { port1.postMessage(ab); } catch { /* окно закрылось */ }
-    });
-    proc.on('exit', (code) => {
-      done({ ok: false, error: `Модуль захвата звука завершился (код ${code}). Нужна Windows 10 версии 2004 или новее.` });
-      try { port1.close(); } catch { /* уже */ }
-      if (audioProc === proc) audioProc = null;
-    });
-    proc.on('error', (err) => done({ ok: false, error: err.message }));
-    setTimeout(() => done({ ok: false, error: 'Модуль захвата звука не ответил' }), 4000);
-  }));
+    diagWin.loadFile(path.join(__dirname, 'diag.html'));
+    diagWin.on('closed', () => { stopAudio(); diagWin = null; });
+  }
+  ipcMain.handle('diag-start', () => startAudio(null));
+  ipcMain.handle('open-diag', () => { openDiag(); return true; });
+
   ipcMain.handle('audio-stop', () => { stopAudio(); return true; });
 
   ipcMain.handle('get-sources', async () => {

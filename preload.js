@@ -6,7 +6,15 @@ const { contextBridge, ipcRenderer } = require('electron');
 const arg = process.argv.find((a) => a.startsWith('--koksha-origin='));
 const origin = arg ? arg.slice('--koksha-origin='.length) : '';
 
-if (location.protocol === 'file:') {
+if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
+  contextBridge.exposeInMainWorld('kokshaDiag', {
+    start: () => ipcRenderer.invoke('diag-start'),
+    stop: () => ipcRenderer.invoke('audio-stop'),
+    stats: () => ipcRenderer.invoke('audio-stats'),
+    openLogs: () => ipcRenderer.invoke('open-logs'),
+    info: () => ipcRenderer.invoke('app-info'),
+  });
+} else if (location.protocol === 'file:') {
   // Экран первого запуска / нет связи
   contextBridge.exposeInMainWorld('kokshaSetup', {
     save: (url) => ipcRenderer.invoke('setup-save', url),
@@ -33,5 +41,9 @@ if (location.protocol === 'file:') {
     setSettings: (s) => ipcRenderer.invoke('settings-set', s),
     setUnread: (n) => ipcRenderer.send('set-unread', n),
     changeServer: () => ipcRenderer.invoke('change-server'),
+    audioStats: () => ipcRenderer.invoke('audio-stats'),
+    openDiag: () => ipcRenderer.invoke('open-diag'),
+    openLogs: () => ipcRenderer.invoke('open-logs'),
+    log: (msg) => ipcRenderer.send('log', msg),
   });
 }
