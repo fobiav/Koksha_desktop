@@ -132,12 +132,13 @@ function main() {
 
     // Демонстрация экрана: источник выбирается в окне Koksha, а не в системном диалоге
     let pending = null;
-    ipcMain.handle('select-source', (e, id, loopback) => { pending = { id, loopback: !!loopback }; return true; });
+    ipcMain.handle('select-source', (e, id, loopback) => { log('Экран: выбран источник', id, 'loopback =', !!loopback); pending = { id, loopback: !!loopback }; return true; });
     session.defaultSession.setDisplayMediaRequestHandler(async (req, cb) => {
       try {
         const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
         const chosen = (pending && sources.find((s) => s.id === pending.id)) || sources.find((s) => s.id.startsWith('screen')) || sources[0];
         const loopback = pending && pending.loopback;
+        log('Экран: запрос показа, выбран заранее =', pending ? pending.id : 'нет', '→ показываю', chosen ? `${chosen.id} (${chosen.name})` : 'ничего', 'звук системы =', !!loopback);
         pending = null;
         if (!chosen) return cb({});
         cb(loopback ? { video: chosen, audio: 'loopback' } : { video: chosen });
@@ -201,6 +202,7 @@ function main() {
   }
 
   ipcMain.handle('audio-start', async (e) => {
+    log('Звук: страница просит звук для демонстрации');
     const { port1, port2 } = new MessageChannelMain();
     const res = await startAudio((ab) => { try { port1.postMessage(ab); } catch { /* окно закрылось */ } });
     if (res.ok) e.sender.postMessage('audio-port', null, [port2]);
@@ -230,6 +232,7 @@ function main() {
   ipcMain.handle('audio-stop', () => { stopAudio(); return true; });
 
   ipcMain.handle('get-sources', async () => {
+    log('Экран: страница открыла выбор источника');
     const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: true });
     return list
       .filter((s) => !/^Koksha$/i.test(s.name))
