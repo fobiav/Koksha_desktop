@@ -49,7 +49,36 @@ jobs:
             echo "Создан тег $V"
           fi
 
-      - name: Сборка установщика и релиз
+      # electron-builder грузит .exe и .blockmap одновременно, и каждая загрузка сама создаёт релиз —
+      # получалось два релиза одной версии (или ошибка 422). Поэтому релиз создаём заранее, черновиком:
+      # пока файлы не загружены, программы его не видят и не пытаются обновиться.
+      - name: Черновик релиза
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="v$(node -p "require('./package.json').version")"
+          if gh release view "$V" >/dev/null 2>&1; then
+            if gh release view "$V" --json assets --jq '.assets[].name' | grep -qx 'latest.yml'; then
+              echo "::error::Релиз $V уже опубликован полностью. Подними version в package.json."
+              exit 1
+            fi
+            echo "Релиз $V недоделан (нет latest.yml) — удаляю и собираю заново"
+            gh release delete "$V" --yes
+          fi
+          gh release create "$V" --draft --title "${V#v}" --notes "" --verify-tag
+
+      - name: Сборка установщика и загрузка в релиз
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Публикация релиза
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="v$(node -p "require('./package.json').version")"
+          gh release view "$V" --json assets --jq '.assets[].name'
+          gh release view "$V" --json assets --jq '.assets[].name' | grep -qx 'latest.yml' || { echo "::error::В релизе нет latest.yml"; exit 1; }
+          gh release edit "$V" --draft=false --latest
