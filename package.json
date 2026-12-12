@@ -1,7 +1,7 @@
 {
   "name": "koksha",
   "productName": "Koksha",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Koksha — мессенджер для своих",
   "author": "Koksha",
   "main": "main.js",
@@ -26,7 +26,19 @@
       "setup.html",
       "diag.html",
       "icon.png",
-      "ctlbar.html"
+      "ctlbar.html",
+      "tray.png",
+      "tray@2x.png",
+      "tray@3x.png",
+      "tray-talk.png",
+      "tray-talk@2x.png",
+      "tray-talk@3x.png",
+      "tray-dot.png",
+      "tray-dot@2x.png",
+      "tray-dot@3x.png",
+      "tray-talk-dot.png",
+      "tray-talk-dot@2x.png",
+      "tray-talk-dot@3x.png"
     ],
     "extraResources": [
       {

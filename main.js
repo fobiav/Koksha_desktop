@@ -77,6 +77,7 @@ function main() {
     sandbox: true,
     nodeIntegration: false,
     spellcheck: true,
+    backgroundThrottling: false,   // свёрнутое окно продолжает считать громкость (рамка в трее) и держать звонок
   });
 
   function createWindow() {
@@ -158,9 +159,23 @@ function main() {
     });
   }
 
+  // Значок в трее: обычный и с зелёной рамкой, пока ты говоришь в звонке (tray@2x/@3x Electron берёт сам)
+  // Красная точка — есть непрочитанные
+  const trayImgs = {};
+  const trayImg = (talk, dot = false) => {
+    const f = 'tray' + (talk ? '-talk' : '') + (dot ? '-dot' : '') + '.png';
+    return trayImgs[f] || (trayImgs[f] = nativeImage.createFromPath(path.join(__dirname, f)));
+  };
+  let trayTalk = false, trayDot = false;
+  const updateTray = () => { if (tray) tray.setImage(trayImg(trayTalk, trayDot)); };
+  function setTrayTalk(on) {
+    on = !!on && busy;
+    if (on === trayTalk) return;
+    trayTalk = on;
+    updateTray();
+  }
   function createTray() {
-    const img = nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 });
-    tray = new Tray(img);
+    tray = new Tray(trayImg(false));
     tray.setToolTip('Koksha');
     const show = () => { win.show(); win.focus(); };
     tray.on('click', show);
@@ -576,9 +591,12 @@ function main() {
   ipcMain.handle('update-install', () => installNow());
   ipcMain.on('set-busy', (e, on) => {
     busy = !!on;
+    if (!busy) setTrayTalk(false);
     if (!busy) scheduleInstall(); else clearTimeout(installTimer);
     if (busy) holdMicVolume(); else releaseMicVolume();
   });
+
+  ipcMain.on('speaking', (e, on) => { if (fromServer(e.sender.getURL())) setTrayTalk(on); });
 
   // ---------- Во время звонка громкость микрофона в Windows не меняется ----------
   // Что бы её ни трогало (движок браузера, драйвер, другие программы) — возвращаем как было.
@@ -614,10 +632,17 @@ function main() {
     if (typeof s.autostart === 'boolean') app.setLoginItemSettings({ openAtLogin: s.autostart, args: ['--hidden'] });
     return true;
   });
-  ipcMain.on('set-unread', (e, n) => {
+  // Непрочитанные: число на значке в панели задач, точка в трее, мигание кнопки, пока окно не в фокусе
+  ipcMain.on('set-unread', (e, n, badge) => {
+    if (!win || e.sender !== win.webContents) return;
     n = Number(n) || 0;
-    if (win && n > lastUnread && !win.isFocused()) win.flashFrame(true);
+    if (n > lastUnread && !win.isFocused()) win.flashFrame(true);
     lastUnread = n;
+    try {
+      if (!n) win.setOverlayIcon(null, '');
+      else if (typeof badge === 'string' && badge.startsWith('data:image/png;base64,') && badge.length < 50000) win.setOverlayIcon(nativeImage.createFromDataURL(badge), `Непрочитанных: ${n}`);
+    } catch (err) { log('Значок непрочитанных:', err.message); }
+    if (!!n !== trayDot) { trayDot = !!n; updateTray(); }
     if (tray) tray.setToolTip(n ? `Koksha — непрочитанных: ${n}` : 'Koksha');
   });
   // Цвет полосы заголовка и системных кнопок — под тему сайта

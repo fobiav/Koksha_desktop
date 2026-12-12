@@ -76,8 +76,9 @@ if (ours && location.pathname === '/overlay.html') {
     onUpdate: (fn) => { updateListeners.add(fn); },
     getSettings: () => ipcRenderer.invoke('settings-get'),
     setSettings: (s) => ipcRenderer.invoke('settings-set', s),
-    setUnread: (n) => ipcRenderer.send('set-unread', n),
+    setUnread: (n, badge) => ipcRenderer.send('set-unread', n, badge || null),
     setBusy: (on) => ipcRenderer.send('set-busy', !!on),
+    setSpeaking: (on) => ipcRenderer.send('speaking', !!on),   // рамка значка в трее, пока говоришь
     titlebar,
     focusMain: () => ipcRenderer.send('focus-main'),
     setOnTop: (on) => ipcRenderer.send('win-on-top', !!on),
