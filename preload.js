@@ -110,6 +110,7 @@ if (ours && location.pathname === '/overlay.html') {
     onOverlayMode: (fn) => { overlayModeListeners.add(fn); },
     // Кэш картинок и папка KokshaDownloads
     fileCache: true,
+    fileCacheAuth: true,   // кэш умеет скачивать закрытые файлы (с cookie входа)
     cacheInfo: () => ipcRenderer.invoke('cache-info'),
     cacheClear: () => ipcRenderer.invoke('cache-clear'),
     openDownloads: () => ipcRenderer.invoke('open-downloads'),

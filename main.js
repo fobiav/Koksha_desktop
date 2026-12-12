@@ -190,7 +190,10 @@ function main() {
         if (u.hostname !== 'cache' || !/^[A-Za-z0-9_-]+(\.[a-z0-9]{1,8})?$/.test(name) || !settings.url) return new Response('', { status: 404 });
         const file = path.join(imgCacheDir, name);
         if (fs.existsSync(file)) return net.fetch(pathToFileURL(file).toString());
-        const r = await net.fetch(new URL('/uploads/' + name, settings.url).toString());
+        // Файлы из переписки сервер отдаёт только участникам чата — передаём cookie входа сайта
+        const fileUrl = new URL('/uploads/' + name, settings.url).toString();
+        const ck = await session.defaultSession.cookies.get({ url: fileUrl, name: 'koksha_t' }).catch(() => []);
+        const r = await net.fetch(fileUrl, { credentials: 'include', headers: ck.length ? { Cookie: 'koksha_t=' + ck[0].value } : {} });
         if (!r.ok) return new Response('', { status: r.status });
         const buf = Buffer.from(await r.arrayBuffer());
         // Локально кэш не ограничиваем — лимиты только на сервере
