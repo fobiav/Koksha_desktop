@@ -290,6 +290,7 @@ function main() {
     if (!ctl) return;
     const c = ctl; ctl = null;
     try { c.proc.kill(); } catch { /* уже */ }
+    try { globalShortcut.unregister('Control+Alt+Escape'); } catch { /* не было */ }
     if (c.bar && !c.bar.isDestroyed()) c.bar.close();
     if (c.owner && !c.owner.isDestroyed()) c.owner.send('ctl-changed', { active: false });
     log('Управление: остановлено');
@@ -300,6 +301,11 @@ function main() {
     const exe = helperPath();
     if (!fs.existsSync(exe)) { log('Управление: нет koksha-audio.exe'); return; }
     const proc = spawn(exe, ['--input'], { windowsHide: true });
+    // Окна самой Koksha управлению недоступны — иначе можно «управлять управлением»
+    proc.stdin.write(`protect ${process.pid}\n`);
+    // Экстренная остановка: два быстрых нажатия Esc на своей клавиатуре (ловит koksha-audio.exe) или Ctrl+Alt+Esc
+    proc.stdout.on('data', (d) => { if (String(d).includes('stop')) { log('Управление: остановлено двойным Esc'); ctlStop(); } });
+    try { globalShortcut.register('Control+Alt+Escape', () => { log('Управление: остановлено Ctrl+Alt+Esc'); ctlStop(); }); } catch { /* занято */ }
     const [kind, num] = shareSource.id.split(':');
     let disp = screen.getPrimaryDisplay();
     if (kind === 'screen') {
@@ -761,6 +767,35 @@ function main() {
   app.on('before-quit', () => { quitting = true; stopAudio(); stopOverlay(); });
   app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* нет */ } });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+
+  // Меню по правой кнопке в полях ввода и над выделенным текстом (в Electron своего нет):
+  // вырезать / копировать / вставить / выделить всё + исправления орфографии.
+  // Где сайт рисует своё меню (сообщения, чаты), он отменяет событие, и это меню не появляется.
+  app.on('web-contents-created', (_e, wc) => {
+    wc.on('context-menu', (_ev, p) => {
+      const f = p.editFlags || {};
+      const items = [];
+      if (p.isEditable && p.misspelledWord) {
+        for (const w of (p.dictionarySuggestions || []).slice(0, 5)) items.push({ label: w, click: () => wc.replaceMisspelling(w) });
+        if (items.length) items.push({ type: 'separator' });
+      }
+      if (p.isEditable) {
+        items.push(
+          { label: 'Вырезать', role: 'cut', enabled: !!f.canCut },
+          { label: 'Копировать', role: 'copy', enabled: !!f.canCopy },
+          { label: 'Вставить', role: 'paste', enabled: !!f.canPaste },
+          { type: 'separator' },
+          { label: 'Выделить всё', role: 'selectAll', enabled: !!f.canSelectAll });
+      } else if (p.selectionText && p.selectionText.trim()) {
+        items.push({ label: 'Копировать', role: 'copy' });
+      } else if (p.linkURL && /^https?:/i.test(p.linkURL)) {
+        items.push({ label: 'Открыть ссылку', click: () => shell.openExternal(p.linkURL) }, { label: 'Копировать ссылку', click: () => require('electron').clipboard.writeText(p.linkURL) });
+      }
+      if (!items.length) return;
+      const w = BrowserWindow.fromWebContents(wc);
+      Menu.buildFromTemplate(items).popup(w ? { window: w } : undefined);
+    });
+  });
 
   app.whenReady().then(() => {
     setupFiles();
