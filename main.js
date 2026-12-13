@@ -555,44 +555,67 @@ function main() {
   // Проверяем при запуске и раз в час; скачанное обновление ставится сразу,
   // а если идёт звонок — сразу после него.
   let updateState = { state: 'idle' };
-  let installTimer = null;
   const sendUpdate = (st) => {
     updateState = st;
     if (win && !win.isDestroyed()) win.webContents.send('update-status', st);
   };
+  // Обновления: скачиваем в фоне, но ставим ТОЛЬКО когда человек сам решит.
+  // При запуске (и по «Проверить обновления») — окно с выбором: обновить или запустить эту версию.
+  // Проверка раз в час молча скачивает и показывает на сайте кнопку «Обновить».
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('checking-for-update', () => sendUpdate({ state: 'checking' }));
-  autoUpdater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version, percent: 0 }));
-  autoUpdater.on('update-not-available', () => sendUpdate({ state: 'none' }));
+  autoUpdater.autoInstallOnAppQuit = false;
+  let askOnFound = false;        // спросить, когда найдётся новая версия (запуск или ручная проверка)
+  let installWhenReady = false;  // человек выбрал «Обновить», а файл ещё качается
+  let askedVersion = null;
+  autoUpdater.on('checking-for-update', () => { if (updateState.state !== 'ready') sendUpdate({ state: 'checking' }); });
+  autoUpdater.on('update-available', (i) => {
+    if (updateState.state !== 'ready') sendUpdate({ state: 'downloading', version: i.version, percent: 0 });
+    if (askOnFound) { askOnFound = false; askUpdate(i.version); }
+  });
+  autoUpdater.on('update-not-available', () => { askOnFound = false; sendUpdate({ state: 'none' }); });
   autoUpdater.on('download-progress', (p) => sendUpdate({ state: 'downloading', version: updateState.version, percent: Math.round(p.percent) }));
-  autoUpdater.on('update-downloaded', (i) => { sendUpdate({ state: 'ready', version: i.version }); scheduleInstall(); });
-  autoUpdater.on('error', (err) => sendUpdate({ state: 'error', error: String(err && err.message || err).slice(0, 200) }));
+  autoUpdater.on('update-downloaded', (i) => {
+    sendUpdate({ state: 'ready', version: i.version });
+    log('Обновление: скачано', i.version, installWhenReady ? '— ставлю (выбрано «Обновить»)' : '— жду, когда нажмут «Обновить»');
+    if (installWhenReady) installNow();
+  });
+  autoUpdater.on('error', (err) => { askOnFound = false; installWhenReady = false; sendUpdate({ state: 'error', error: String(err && err.message || err).slice(0, 200) }); });
+  async function askUpdate(version) {
+    if (askedVersion === version) return;
+    askedVersion = version;
+    const opts = {
+      type: 'question', title: 'Koksha — новая версия',
+      message: `Доступна новая версия Koksha ${version}`,
+      detail: `Сейчас установлена ${app.getVersion()}. Обновление займёт меньше минуты, программа перезапустится сама.` + (busy ? '\n\nСейчас идёт звонок — он прервётся.' : ''),
+      buttons: ['Обновить', 'Запустить эту версию'], defaultId: 0, cancelId: 1, noLink: true,
+    };
+    const { response } = await (win && !win.isDestroyed() && win.isVisible() ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts));
+    if (response !== 0) { log('Обновление: выбрано «Запустить эту версию»', version); return; }
+    log('Обновление: выбрано «Обновить»', version);
+    if (updateState.state === 'ready') installNow();
+    else installWhenReady = true;   // докачается — сразу поставим (на сайте видно, сколько осталось)
+  }
   function installNow() {
     log('Обновление: устанавливаю', updateState.version || '');
     quitting = true;
     stopAudio(); stopOverlay();
     autoUpdater.quitAndInstall(true, true);   // тихо и сразу запустить снова
   }
-  function scheduleInstall() {
-    clearTimeout(installTimer);
-    if (updateState.state !== 'ready') return;
-    if (busy) { log('Обновление: жду конца звонка'); return; }
-    // Небольшая пауза, чтобы окно успело показать «обновляюсь»
-    installTimer = setTimeout(() => { if (!busy) installNow(); }, 4000);
-  }
-  function checkUpdates(manual = false) {
+  // ask — при находке спросить (запуск программы, «Проверить обновления»); иначе только кнопка на сайте
+  function checkUpdates(manual = false, ask = manual) {
     if (!app.isPackaged) { sendUpdate({ state: 'none' }); return; }
+    if (manual) askedVersion = null;
+    if (updateState.state === 'ready') { if (ask) askUpdate(updateState.version); return; }
+    askOnFound = ask;
     autoUpdater.checkForUpdates().catch(() => {});
     if (manual && win) { win.show(); win.focus(); }
   }
-  ipcMain.handle('update-check', () => { checkUpdates(); return true; });
+  ipcMain.handle('update-check', () => { checkUpdates(true); return true; });
   ipcMain.handle('update-status', () => updateState);
-  ipcMain.handle('update-install', () => installNow());
+  ipcMain.handle('update-install', () => { if (updateState.state === 'ready') installNow(); else installWhenReady = true; });
   ipcMain.on('set-busy', (e, on) => {
     busy = !!on;
     if (!busy) setTrayTalk(false);
-    if (!busy) scheduleInstall(); else clearTimeout(installTimer);
     if (busy) holdMicVolume(); else releaseMicVolume();
   });
 
@@ -744,7 +767,8 @@ function main() {
     setupPermissions();
     createWindow();
     createTray();
-    setTimeout(() => checkUpdates(), 3000);
+    // При запуске спрашиваем, если окно видно; при автозапуске в трей — только кнопка на сайте
+    setTimeout(() => checkUpdates(false, !process.argv.includes('--hidden')), 3000);
     setInterval(() => checkUpdates(), 3600 * 1000);
   }).catch((e) => dialog.showErrorBox('Koksha', String(e)));
 }
