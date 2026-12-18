@@ -24,11 +24,17 @@ sed -i "s/versionCode [0-9]*/versionCode $CODE/; s/versionName \"[^\"]*\"/versio
 # Иконки (обычная квадратная со скруглением, без адаптивной)
 R=android/app/src/main/res
 rm -rf "$R"/mipmap-anydpi-v26
-for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-  n="${d%%:*}"; s="${d##*:}"
-  mkdir -p "$R/mipmap-$n"
-  convert icon.png -resize ${s}x${s} "$R/mipmap-$n/ic_launcher.png"
-  cp "$R/mipmap-$n/ic_launcher.png" "$R/mipmap-$n/ic_launcher_round.png"
-  rm -f "$R/mipmap-$n/ic_launcher_foreground.png"
-done
+python3 - "$R" <<'PY'
+import sys, os
+from PIL import Image
+R=sys.argv[1]
+src=Image.open("icon.png").convert("RGBA")
+for n,sz in (("mdpi",48),("hdpi",72),("xhdpi",96),("xxhdpi",144),("xxxhdpi",192)):
+    d=f"{R}/mipmap-{n}"; os.makedirs(d,exist_ok=True)
+    im=src.resize((sz,sz),Image.LANCZOS)
+    for name in ("ic_launcher.png","ic_launcher_round.png"):
+        im.save(f"{d}/{name}")
+    f=f"{d}/ic_launcher_foreground.png"
+    if os.path.exists(f): os.remove(f)
+PY
 echo "patched: версия $VER ($CODE)"
