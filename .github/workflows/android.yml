@@ -1,0 +1,79 @@
+# Сборка Koksha для Android (apk) и публикация в релизы.
+# Запуск: вкладка Actions → «Сборка Koksha Android» → Run workflow.
+# Релиз создаётся с --latest=false, чтобы автообновление Windows-программы (берёт «latest») не сломалось.
+# Версия берётся из android-app/package.json. Приложение — оболочка Capacitor над сайтом.
+# Подпись: если заданы секреты ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD — подписываем ими, иначе запасным ключом
+# из репозитория (android-app/koksha-fallback.keystore). Смена ключа = переустановка приложения.
+name: Сборка Koksha Android
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Зависимости
+        run: npm install
+
+      - name: Проект Android
+        run: npx cap add android
+
+      - name: Разрешения, версия, иконки
+        run: |
+          V="$(node -p "require('./package.json').version")"
+          ./patch-android.sh "$V" "${{ github.run_number }}"
+
+      - name: Сборка
+        working-directory: android-app/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Подпись
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+            KS=release.keystore; SP='${{ secrets.ANDROID_KEYSTORE_PASSWORD }}'; AL='${{ secrets.ANDROID_KEY_ALIAS }}'; KP='${{ secrets.ANDROID_KEY_PASSWORD }}'
+          else
+            KS=koksha-fallback.keystore; SP=koksha-fallback; AL=koksha; KP=koksha-fallback
+          fi
+          BT="$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)"
+          IN="$(ls android/app/build/outputs/apk/release/*.apk | head -1)"
+          "$BT/zipalign" -f -p 4 "$IN" aligned.apk
+          "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$SP" --ks-key-alias "$AL" --key-pass "pass:$KP" --out Koksha.apk aligned.apk
+          "$BT/apksigner" verify Koksha.apk
+          ls -l Koksha.apk
+
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="$(node -p "require('./package.json').version")"
+          T="android-v$V"
+          cp Koksha.apk "Koksha-$V.apk"
+          if gh release view "$T" >/dev/null 2>&1; then gh release delete "$T" --yes --cleanup-tag; fi
+          gh release create "$T" "Koksha-$V.apk" --latest=false --target "${{ github.sha }}" --title "Koksha для Android $V" --notes "Установка: скачать apk и открыть (разрешить установку из неизвестных источников)."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Koksha-apk
+          path: android-app/Koksha.apk

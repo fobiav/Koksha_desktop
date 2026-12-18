@@ -1,0 +1,15 @@
+{
+  "appId": "space.koksha.app",
+  "appName": "Koksha",
+  "webDir": "www",
+  "backgroundColor": "#1e1f22",
+  "server": {
+    "url": "https://chat.koksha.space/",
+    "androidScheme": "https",
+    "allowNavigation": ["chat.koksha.space"]
+  },
+  "android": {
+    "appendUserAgent": "KokshaAndroid",
+    "allowMixedContent": false
+  }
+}
