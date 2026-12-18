@@ -18,6 +18,9 @@ if (location.protocol === 'file:' && location.pathname.endsWith('diag.html')) {
     openLogs: () => ipcRenderer.invoke('open-logs'),
     info: () => ipcRenderer.invoke('app-info'),
   });
+} else if (location.protocol === 'file:' && location.pathname.endsWith('update.html')) {
+  // Окно «Обновить / Запустить эту версию»
+  contextBridge.exposeInMainWorld('kokshaUpdate', { choose: (n) => ipcRenderer.send('update-choice', n) });
 } else if (location.protocol === 'file:' && location.pathname.endsWith('ctlbar.html')) {
   // Панель удалённого управления поверх экрана
   contextBridge.exposeInMainWorld('kokshaCtl', {

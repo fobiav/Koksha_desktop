@@ -586,20 +586,36 @@ function main() {
     if (installWhenReady) installNow();
   });
   autoUpdater.on('error', (err) => { askOnFound = false; installWhenReady = false; sendUpdate({ state: 'error', error: String(err && err.message || err).slice(0, 200) }); });
-  async function askUpdate(version) {
-    if (askedVersion === version) return;
+  // Окно выбора — своё, в стиле программы (системное окно Windows играло резкий сигнал)
+  let updateWin = null;
+  function askUpdate(version) {
+    if (askedVersion === version) return Promise.resolve();
     askedVersion = version;
-    const opts = {
-      type: 'question', title: 'Koksha — новая версия',
-      message: `Доступна новая версия Koksha ${version}`,
-      detail: `Сейчас установлена ${app.getVersion()}. Обновление займёт меньше минуты, программа перезапустится сама.` + (busy ? '\n\nСейчас идёт звонок — он прервётся.' : ''),
-      buttons: ['Обновить', 'Запустить эту версию'], defaultId: 0, cancelId: 1, noLink: true,
-    };
-    const { response } = await (win && !win.isDestroyed() && win.isVisible() ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts));
-    if (response !== 0) { log('Обновление: выбрано «Запустить эту версию»', version); return; }
-    log('Обновление: выбрано «Обновить»', version);
-    if (updateState.state === 'ready') installNow();
-    else installWhenReady = true;   // докачается — сразу поставим (на сайте видно, сколько осталось)
+    if (updateWin && !updateWin.isDestroyed()) { updateWin.focus(); return Promise.resolve(); }
+    return new Promise((resolve) => {
+      let choice = 1, chosen = false;
+      const parent = win && !win.isDestroyed() && win.isVisible() ? win : undefined;
+      updateWin = new BrowserWindow({
+        width: 430, height: 330, resizable: false, minimizable: false, maximizable: false, frame: false, show: false,
+        title: 'Koksha — новая версия', backgroundColor: '#17212b', icon: path.join(__dirname, 'icon.png'), autoHideMenuBar: true,
+        parent, modal: !!parent,
+        webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
+      });
+      const w = updateWin;
+      const onChoice = (e, n) => { if (e.sender !== w.webContents) return; choice = n === 0 ? 0 : 1; chosen = true; w.close(); };
+      ipcMain.on('update-choice', onChoice);
+      w.once('ready-to-show', () => w.show());
+      w.on('closed', () => {
+        ipcMain.removeListener('update-choice', onChoice);
+        updateWin = null;
+        if (choice !== 0) { log('Обновление: выбрано «Запустить эту версию»', version); return resolve(); }
+        log('Обновление: выбрано «Обновить»', version);
+        if (updateState.state === 'ready') installNow();
+        else installWhenReady = true;   // докачается — сразу поставим (на сайте видно, сколько осталось)
+        resolve();
+      });
+      w.loadFile(path.join(__dirname, 'update.html'), { query: { v: String(version), cur: app.getVersion(), busy: busy ? '1' : '0' } });
+    });
   }
   function installNow() {
     log('Обновление: устанавливаю', updateState.version || '');

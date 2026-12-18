@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Koksha — новая версия</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; background: #17212b; color: #e9edf1; display: flex; flex-direction: column; user-select: none; cursor: default; }
+    .drag { -webkit-app-region: drag; height: 30px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; padding: 0 6px; }
+    .x { -webkit-app-region: no-drag; width: 26px; height: 26px; border: 0; border-radius: 6px; background: transparent; color: #8b9aab; font-size: 16px; cursor: pointer; }
+    .x:hover { background: #ffffff14; color: #fff; }
+    .main { flex: 1; padding: 0 26px 22px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .logo { width: 64px; height: 64px; border-radius: 50%; background: linear-gradient(135deg, #3a3170, #1d1b3a 55%, #0d0d18); color: #fff; display: grid; place-items: center; font-size: 30px; font-weight: 700; box-shadow: 0 0 0 4px #5288c133; margin-bottom: 14px; }
+    h1 { font-size: 18px; margin: 0 0 6px; color: #fff; }
+    p { margin: 0; color: #8b9aab; font-size: 13px; line-height: 1.5; }
+    .warn { margin-top: 10px; color: #f0b232; font-size: 13px; }
+    .btns { margin-top: auto; display: flex; gap: 10px; width: 100%; }
+    button.b { flex: 1; padding: 11px 14px; border: 0; border-radius: 8px; background: #5288c1; color: #fff; font: 600 14px "Segoe UI", system-ui, sans-serif; cursor: pointer; transition: background .12s; }
+    button.b:hover { background: #4678b0; }
+    button.b.ghost { background: #242f3d; color: #cfd8e3; }
+    button.b.ghost:hover { background: #2d3a4a; }
+    button.b:focus-visible { outline: 2px solid #8ab4e6; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <div class="drag"><button class="x" id="x" title="Запустить эту версию">✕</button></div>
+  <div class="main">
+    <div class="logo">K</div>
+    <h1 id="h"></h1>
+    <p id="d"></p>
+    <div class="warn" id="w" hidden>Сейчас идёт звонок — он прервётся.</div>
+    <div class="btns">
+      <button class="b ghost" id="no">Запустить эту версию</button>
+      <button class="b" id="yes">Обновить</button>
+    </div>
+  </div>
+  <script>
+    const q = new URLSearchParams(location.search);
+    document.getElementById('h').textContent = 'Доступна версия ' + (q.get('v') || '');
+    document.getElementById('d').textContent = 'Сейчас установлена ' + (q.get('cur') || '') + '. Обновление займёт меньше минуты, программа перезапустится сама.';
+    if (q.get('busy') === '1') document.getElementById('w').hidden = false;
+    const pick = (n) => window.kokshaUpdate.choose(n);
+    document.getElementById('yes').onclick = () => pick(0);
+    document.getElementById('no').onclick = () => pick(1);
+    document.getElementById('x').onclick = () => pick(1);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') pick(1); if (e.key === 'Enter') pick(0); });
+    document.getElementById('yes').focus();
+    // Тихий нейтральный звук вместо системного сигнала Windows: два мягких тона
+    try {
+      const ctx = new AudioContext();
+      let t = ctx.currentTime + 0.05;
+      for (const f of [523, 784]) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+        o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.17); t += 0.12;
+      }
+    } catch { /* звук не обязателен */ }
+  </script>
+</body>
+</html>
