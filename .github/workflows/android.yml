@@ -31,7 +31,10 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      # Android SDK уже есть на раннере (ANDROID_HOME); отдельный setup-android падал на «tools».
+      - name: Лицензии Android SDK
+        working-directory: .
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
 
       - name: Зависимости
         run: npm install
