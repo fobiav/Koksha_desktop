@@ -18,6 +18,12 @@ s=s.replace("</manifest>",add+"</manifest>")
 open(p,"w",encoding="utf-8").write(s)
 PY
 
+# Клавиатура: Capacitor в режиме edge-to-edge не учитывает её высоту (adjustResize на Android 15 не работает),
+# поэтому добавляем ime в отступы WebView — окно сжимается и поле ввода поднимается над клавиатурой
+W=node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/CapacitorWebView.java
+sed -i 's/WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()/WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime()/' "$W"
+grep -q "Type.ime()" "$W" || { echo "НЕ УДАЛОСЬ добавить ime в $W"; exit 1; }
+
 # Клавиатура сжимает окно, а не перекрывает поле ввода
 grep -q windowSoftInputMode "$M" || sed -i 's|<activity |<activity android:windowSoftInputMode="adjustResize" |' "$M"
 
