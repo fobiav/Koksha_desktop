@@ -1,11 +1,13 @@
 {
   "name": "koksha-android",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Koksha для Android: оболочка Capacitor над сайтом",
+  "description": "Koksha \u0434\u043b\u044f Android: \u043e\u0431\u043e\u043b\u043e\u0447\u043a\u0430 Capacitor \u043d\u0430\u0434 \u0441\u0430\u0439\u0442\u043e\u043c",
   "dependencies": {
     "@capacitor/android": "^7.0.0",
+    "@capacitor/app": "^7.0.0",
     "@capacitor/cli": "^7.0.0",
-    "@capacitor/core": "^7.0.0"
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/status-bar": "^7.0.0"
   }
 }

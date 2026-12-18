@@ -18,6 +18,9 @@ s=s.replace("</manifest>",add+"</manifest>")
 open(p,"w",encoding="utf-8").write(s)
 PY
 
+# Клавиатура сжимает окно, а не перекрывает поле ввода
+grep -q windowSoftInputMode "$M" || sed -i 's|<activity |<activity android:windowSoftInputMode="adjustResize" |' "$M"
+
 # Версия
 sed -i "s/versionCode [0-9]*/versionCode $CODE/; s/versionName \"[^\"]*\"/versionName \"$VER\"/" "$G"
 

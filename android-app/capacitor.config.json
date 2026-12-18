@@ -6,10 +6,13 @@
   "server": {
     "url": "https://chat.koksha.space/",
     "androidScheme": "https",
-    "allowNavigation": ["chat.koksha.space"]
+    "allowNavigation": [
+      "chat.koksha.space"
+    ]
   },
   "android": {
     "appendUserAgent": "KokshaAndroid",
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "force"
   }
 }
